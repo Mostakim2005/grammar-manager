@@ -1,3 +1,6 @@
+# Reference clones (local-only, never committed)
+/reference/
+
 # Binaries & build outputs
 *.exe
 *.dll

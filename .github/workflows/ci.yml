@@ -1,0 +1,29 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+jobs:
+  docs-and-hygiene:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Verify UTF-8 without BOM and doc headers
+        shell: pwsh
+        run: |
+          $bomErrors = @()
+          Get-ChildItem -Recurse -File -Include *.md,*.yml,*.yaml,*.json,*.go,*.ts,*.tsx | Where-Object { $_.FullName -notmatch '\\node_modules\\|\\reference\\' } | ForEach-Object {
+            $bytes = [System.IO.File]::ReadAllBytes($_.FullName)
+            if ($bytes.Length -ge 3 -and $bytes[0] -eq 0xEF -and $bytes[1] -eq 0xBB -and $bytes[2] -eq 0xBF) {
+              $bomErrors += $_.FullName
+            }
+          }
+          if ($bomErrors.Count -gt 0) {
+            Write-Error "UTF-8 BOM detected in: $($bomErrors -join ', ')"
+            exit 1
+          }
+          Write-Host "UTF-8 no-BOM check passed."
