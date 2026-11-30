@@ -30,6 +30,13 @@
 * **Rule:** Edit `ui/src/` and run `cd ui && npm run build`; commit the regenerated output together with the source change.
 * **Code Anchors:** `ui/src/main.ts :: render`, `ui/package.json :: build`
 
+### [DECISION: Original-Preset-Text-Only] | Aliases: no vendored source, licence hygiene, preset wording
+> **1-Line Summary:** `[DECIDED BY: AGENT]` Rewrite presets live as original Go constants in `internal/config/config.go`; no third-party source, prompt text, or JSON preset file is vendored into this repo.
+* **Links:** `[FEATURE: Multi-Provider-Profiles]`, `[WISHLIST: Multiple-Tone-Presets]`
+* **Rationale:** An earlier revision committed verbatim GPL-3.0 source excerpts under `docs/reference/`. Those files were never compiled, embedded, or executed, but they contradicted the licence of this project and the claims in `THIRD_PARTY_NOTICES.md`. Rewriting the nine preset categories with original wording removes the conflict and simultaneously implements the deferred tone-preset wishlist item.
+* **Rule:** Never commit copied source, prompt text, or preset JSON from another project. Describe the behaviour in your own words and reimplement it.
+* **Code Anchors:** `internal/config/config.go :: DefaultPresets`, `internal/config/config.go :: ComposePresetPrompt`, `internal/config/config.go :: Config.ResolvePreset`
+
 ---
 
 ## Engineering Traps

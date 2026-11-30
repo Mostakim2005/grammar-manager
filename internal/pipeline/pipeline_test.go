@@ -201,6 +201,56 @@ func TestHandleTriggerLLMErrorRestoresClipboard(t *testing.T) {
 	}
 }
 
+func TestHandleTriggerUsesActivePreset(t *testing.T) {
+	var captured map[string]any
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_ = json.NewDecoder(r.Body).Decode(&captured)
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"choices": []map[string]any{
+				{"message": map[string]string{"role": "assistant", "content": "Tightened."}},
+			},
+		})
+	}))
+	defer srv.Close()
+
+	osMock := &mockOS{
+		foreground:   "notepad.exe",
+		clipboard:    "orig",
+		hadClipboard: true,
+		selected:     "wordy passage",
+	}
+	runner := &Runner{
+		Debounce:    50 * time.Millisecond,
+		SettleDelay: time.Millisecond,
+		OS:          osMock,
+		Router:      &llm.Router{Client: srv.Client()},
+	}
+
+	cfg := newTestConfig(srv.URL)
+	cfg.ActivePreset = "Concise"
+	if err := runner.HandleTrigger(context.Background(), cfg); err != nil {
+		t.Fatalf("HandleTrigger: %v", err)
+	}
+
+	msgs, _ := captured["messages"].([]any)
+	if len(msgs) < 2 {
+		t.Fatalf("expected system+user messages, got %v", captured)
+	}
+	system, _ := msgs[0].(map[string]any)["content"].(string)
+	concise, _ := cfg.ResolvePreset("Concise")
+	if !strings.HasPrefix(system, strings.TrimSpace(concise.Instruction)) {
+		t.Fatalf("system prompt should carry the Concise preset, got %q", system)
+	}
+	if strings.Contains(system, "Correct spelling, grammar, and punctuation errors") {
+		t.Fatal("system prompt must not carry the Proofread preset")
+	}
+
+	user, _ := msgs[1].(map[string]any)["content"].(string)
+	if user != "wordy passage" {
+		t.Fatalf("user message should be the raw selection, got %q", user)
+	}
+}
+
 func TestHandleTriggerDebounceAndDisabled(t *testing.T) {
 	srv := newTestLLMServer(t, http.StatusOK, "Fixed.")
 	defer srv.Close()

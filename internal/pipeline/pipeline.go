@@ -49,7 +49,11 @@ func (r *Runner) HandleTrigger(ctx context.Context, cfg config.Config) error {
 		return err
 	}
 
-	fixed, _, err := r.Router.FixGrammar(ctx, cfg, selected)
+	preset := cfg.ActivePresetOrFirst()
+	effCfg := cfg
+	effCfg.SystemPrompt = config.ComposePresetPrompt(preset, cfg.SystemPrompt)
+
+	fixed, _, err := r.Router.FixGrammar(ctx, effCfg, selected)
 	if err != nil {
 		_ = r.OS.RestoreClipboardText(origClip, hadClip)
 		if cfg.ShowToasts {

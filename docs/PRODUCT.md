@@ -32,17 +32,26 @@ Grammar Manager is a razor-thin, invisible-until-needed Windows utility (~10-15 
 * **Links:** `[SUBSYSTEM: Win32-Input-And-Window]`, `[FEATURE: Tray-Quick-Controls]`
 * **Verified By:** `internal/win32/autostart_windows.go :: SetAutostart` *(Windows-only; exercised by manual smoke test)*
 
+### [FEATURE: Rewrite-Presets] | Aliases: tone presets, proofread, professional, concise, summarize, table
+> **1-Line Summary:** Nine built-in rewrite modes (Proofread, Rewrite, Friendly, Professional, Concise, Summarize, Key Points, Table, Custom) selected via `activePreset`, each composing an original instruction with a shared paste-ready response contract.
+* **Links:** `[DECISION: Original-Preset-Text-Only]`, `[SUBSYSTEM: LLM-Provider-Router]`, `[FEATURE: System-Wide-Grammar-Fix]`
+* **Verified By:** `internal/config/presets_test.go :: TestDefaultPresetsAreComplete`, `internal/pipeline/pipeline_test.go :: TestHandleTriggerUsesActivePreset`
+
 ---
 
 ## Wishlist (Deferred Beyond v1)
 
 ### [WISHLIST: Voice-Dictation-Cleanup-Preset] | Aliases: voice dictation, speech to text cleanup
 > **1-Line Summary:** Dedicated preset/hotkey tuned to fix speech-to-text phonetic slips, repeated words, and missing punctuation without altering meaning.
-* **Links:** `[FEATURE: System-Wide-Grammar-Fix]`
+* **Links:** `[FEATURE: System-Wide-Grammar-Fix]`, `[FEATURE: Rewrite-Presets]`
 
-### [WISHLIST: Multiple-Tone-Presets] | Aliases: tone presets, formal, casual, concise
-> **1-Line Summary:** Additional rewrite modes (Formal, Concise, Casual) triggerable via separate hotkeys or tray selection.
-* **Links:** `[FEATURE: Tray-Quick-Controls]`
+### [WISHLIST: Per-Preset-Hotkey-Binding] | Aliases: multiple hotkeys, preset hotkey, direct mode trigger
+> **1-Line Summary:** Bind a distinct global hotkey to each rewrite preset so a mode can be invoked directly without opening the tray.
+* **Links:** `[FEATURE: Rewrite-Presets]`, `[FEATURE: Tray-Quick-Controls]`
+
+### [WISHLIST: Preset-Editor-In-Settings-UI] | Aliases: edit presets, custom preset, preset management
+> **1-Line Summary:** Add, edit, reorder, and delete presets from the localhost settings page instead of editing `config.json` by hand.
+* **Links:** `[FEATURE: Rewrite-Presets]`, `[SUBSYSTEM: Tray-And-Localhost-UI]`
 
 ### [WISHLIST: Local-History-And-Undo] | Aliases: rewrite history, undo log, sqlite history
 > **1-Line Summary:** Local log of original -> corrected pairs searchable in the localhost UI with one-click copy.
