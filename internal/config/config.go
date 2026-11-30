@@ -21,16 +21,17 @@ type ProviderProfile struct {
 
 // Config holds persisted user settings and live tray-toggleable flags.
 type Config struct {
-	Enabled        bool              `json:"enabled"`
-	DirectReplace  bool              `json:"directReplace"`
-	Hotkey         string            `json:"hotkey"`
-	ActiveProvider string            `json:"activeProvider"`
-	FallbackOrder  []string          `json:"fallbackOrder"`
-	Providers      []ProviderProfile `json:"providers"`
-	BlocklistApps  []string          `json:"blocklistApps"`
-	SystemPrompt   string            `json:"systemPrompt"`
-	SettingsPort   int               `json:"settingsPort"`
-	ShowToasts     bool              `json:"showToasts"`
+	Enabled          bool              `json:"enabled"`
+	DirectReplace    bool              `json:"directReplace"`
+	Hotkey           string            `json:"hotkey"`
+	ActiveProvider   string            `json:"activeProvider"`
+	FallbackOrder    []string          `json:"fallbackOrder"`
+	Providers        []ProviderProfile `json:"providers"`
+	BlocklistApps    []string          `json:"blocklistApps"`
+	SystemPrompt     string            `json:"systemPrompt"`
+	SettingsPort     int               `json:"settingsPort"`
+	ShowToasts       bool              `json:"showToasts"`
+	StartWithWindows bool              `json:"startWithWindows"`
 }
 
 // DefaultConfig returns sensible starter defaults.
@@ -64,10 +65,26 @@ func DefaultConfig() Config {
 			"powershell.exe",
 			"cmd.exe",
 		},
-		SystemPrompt: DefaultSystemPrompt,
-		SettingsPort: 38471,
-		ShowToasts:   true,
+		SystemPrompt:     DefaultSystemPrompt,
+		SettingsPort:     38471,
+		ShowToasts:       true,
+		StartWithWindows: false,
 	}
+}
+
+// Clone returns a deep copy of Config so callers cannot mutate shared slices.
+func (c Config) Clone() Config {
+	out := c
+	if c.FallbackOrder != nil {
+		out.FallbackOrder = append([]string(nil), c.FallbackOrder...)
+	}
+	if c.Providers != nil {
+		out.Providers = append([]ProviderProfile(nil), c.Providers...)
+	}
+	if c.BlocklistApps != nil {
+		out.BlocklistApps = append([]string(nil), c.BlocklistApps...)
+	}
+	return out
 }
 
 // DefaultPath returns %APPDATA%\GrammarManager\config.json (or local fallback).

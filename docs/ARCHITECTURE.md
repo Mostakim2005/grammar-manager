@@ -1,19 +1,24 @@
 # Grammar Manager — Architecture & Implementation Plan
 
 ## System Overview
-Grammar Manager runs as a single zero-CGO Windows executable (`.exe`). The Go daemon owns the system tray, Win32 global hotkeys, foreground process inspection, clipboard choreography, and OpenAI-compatible LLM routing. A static TypeScript/HTML settings page is embedded via Go `embed` and served on `127.0.0.1` only when opened from the tray.
+Grammar Manager runs as a single zero-CGO, zero-external-dependency Windows executable (`.exe`). The Go daemon owns the system tray, Win32 global hotkeys, foreground process inspection, clipboard choreography, HKCU Run autostart, and OpenAI-compatible LLM routing using pure Go standard library syscalls (`syscall.NewLazyDLL`). A static TypeScript/HTML settings page is embedded via Go `embed` and served lazily on `127.0.0.1` only when opened from the tray.
 
 ## Repository Layout
 ```text
-cmd/grammar-manager/main.go        # Entrypoint: config load, OSBridge, tray & hotkey wiring
-internal/config/config.go          # Persisted JSON config, defaults, and app blocklist matcher
-internal/llm/router.go             # OpenAI-compatible net/http client + ordered provider fallback
+cmd/grammar-manager/main.go        # Entrypoint: config.Store, OSBridge, HotkeyManager, tray & lazy server
+internal/config/config.go          # Persisted JSON config, defaults, Clone(), and app blocklist matcher
+internal/config/store.go           # Thread-safe live config.Store with atomic save & subscriber callbacks
+internal/llm/router.go             # OpenAI-compatible net/http client + fallback + sentinel + TestConnection
 internal/pipeline/pipeline.go      # Mutex + debounce orchestrator connecting Win32 <-> LLM
-internal/win32/win32.go            # OSBridge interface (keeps pipeline testable off-Windows/in unit tests)
-internal/win32/win32_windows.go    # Zero-CGO Win32 syscalls via golang.org/x/sys/windows (Phase 1)
-internal/tray/tray.go              # Pure-Go Windows system tray menu & live toggles (Phase 2)
-internal/server/server.go          # Localhost HTTP server + GET/PUT /api/config + embedded static UI
-ui/                                # Minimal TypeScript + Vite settings frontend (builds into internal/server/static/)
+internal/win32/win32.go            # OSBridge & HotkeyListener interfaces + cross-platform ParseHotkey
+internal/win32/*_windows.go        # Zero-CGO Win32 syscalls (hotkey, input, clipboard, toast, autostart)
+internal/win32/*_stub.go           # Non-Windows stubs for cross-platform compilation & tests
+internal/singleinstance/           # Named-mutex guard so only one daemon instance runs
+internal/tray/tray.go              # System tray Actions interface
+internal/tray/tray_windows.go      # Pure-Go Shell_NotifyIconW + popup menu + balloon notifications
+internal/server/server.go          # Lazy 127.0.0.1 HTTP server + /api/config + /api/test-provider + /api/health + loopback guard
+internal/server/static/            # Vite build output embedded via go:embed (never hand-edited)
+ui/                                # Vanilla TypeScript + Vite settings frontend source
 ```
 
 ---
@@ -52,65 +57,48 @@ flowchart TD
     end
 ```
 
-**Walkthrough:** Pressing the global hotkey acquires the pipeline mutex and enforces a debounce window, waits for physical modifier keys to release, checks whether the active window is on the auto-paste blocklist, snapshots the clipboard, copies the highlighted text using clipboard sequence polling, sends it through the active OpenAI-compatible provider (with automatic fallback), and either pastes in place + restores the clipboard or leaves the result on the clipboard with a Windows toast notification.
+**Walkthrough:** Pressing the global hotkey acquires the pipeline mutex and enforces a debounce window, waits for physical modifier keys to release, checks whether the active window is on the auto-paste blocklist, snapshots the clipboard, copies the highlighted text using clipboard sequence polling, sends it through the active OpenAI-compatible provider (with automatic fallback), and either pastes in place + restores the clipboard or leaves the result on the clipboard with a Windows tray balloon notification.
 
 ---
 
-### [SUBSYSTEM: Win32-Input-And-Window] | Aliases: win32 syscalls, hotkey, sendinput, foreground window
-> **1-Line Summary:** Zero-CGO Win32 wrapper using `golang.org/x/sys/windows` for `RegisterHotKey`, `GetAsyncKeyState`, `SendInput`, clipboard APIs, and `GetForegroundWindow` -> process name resolution.
+### [SUBSYSTEM: Win32-Input-And-Window] | Aliases: win32 syscalls, hotkey, sendinput, foreground window, autostart
+> **1-Line Summary:** Zero-CGO Win32 wrapper using Go stdlib `syscall.NewLazyDLL` for `RegisterHotKey`, `GetAsyncKeyState`, `SendInput`, clipboard APIs, foreground process resolution, and HKCU Run autostart.
 * **Links:** `[FLOW: Hotkey-Clipboard-Pipeline]`, `[TRAP: Modifier-Key-Release-Timing]`, `[TRAP: Clipboard-Polling-Over-Fixed-Sleep]`
 * **Code Anchors:**
   * `internal/win32/win32.go :: OSBridge`
-  * `internal/win32/win32_windows.go :: WindowsBridge`
+  * `internal/win32/hotkey_windows.go :: HotkeyManager`
+  * `internal/win32/input_windows.go :: WindowsBridge.WaitModifiersReleased`
+  * `internal/win32/clipboard_windows.go :: WindowsBridge.CopySelection`
+  * `internal/win32/clipboard_windows.go :: readUnicodeTextLocked`
+  * `internal/win32/input_windows.go :: WindowsBridge.ForegroundProcessName`
+  * `internal/win32/autostart_windows.go :: SetAutostart`
+  * `internal/singleinstance/singleinstance_windows.go :: Acquire`
 
 ### [SUBSYSTEM: LLM-Provider-Router] | Aliases: openai client, provider profiles, fallback router
-> **1-Line Summary:** Standard `net/http` OpenAI-compatible chat-completions client with strict no-fluff system prompts, configurable timeout, and ordered fallback across user-defined provider profiles.
+> **1-Line Summary:** Standard `net/http` OpenAI-compatible chat-completions client with strict no-fluff system prompts, incompatible-text sentinel detection, connection testing, and ordered fallback.
 * **Links:** `[FEATURE: Multi-Provider-Profiles]`, `[DECISION: Single-OpenAI-Compatible-Client]`
 * **Code Anchors:**
   * `internal/llm/router.go :: Router.FixGrammar`
+  * `internal/llm/router.go :: Router.TestConnection`
   * `internal/llm/router.go :: buildAttemptOrder`
   * `internal/llm/router.go :: Router.callProfile`
 
 ### [SUBSYSTEM: Tray-And-Localhost-UI] | Aliases: systray, embedded ui, settings server
-> **1-Line Summary:** Native Windows system tray menu with live state toggles (Active/Paused, Direct Replace/Clipboard-Only, Provider Profile switcher) and an on-demand `localhost` HTTP server serving embedded TypeScript/HTML settings.
+> **1-Line Summary:** Native pure-Go Windows system tray menu with live state toggles (Active/Paused, Direct Replace/Clipboard-Only, Provider Profile switcher, Start with Windows) and a lazy `127.0.0.1` HTTP server serving embedded WCAG Light/Dark settings.
 * **Links:** `[FEATURE: Tray-Quick-Controls]`, `[DECISION: Pure-Go-Tray-Plus-Localhost-UI]`
 * **Code Anchors:**
-  * `internal/tray/tray.go :: Actions`
+  * `internal/config/store.go :: Store`
+  * `internal/tray/tray_windows.go :: Tray.Run`
   * `internal/server/server.go :: SettingsServer`
+  * `internal/server/server.go :: requireLoopback`
   * `internal/server/assets.go :: StaticAssets`
   * `cmd/grammar-manager/main.go :: main`
 
 ---
 
-## Phased Implementation Plan
-
-### Phase 1 — Zero-CGO Win32 OS Layer & Pipeline Tests
-* **Goal:** Make the core hotkey -> copy -> LLM -> paste/restore loop work end-to-end on Windows without CGO.
-* **How we will build it:**
-  1. Add `golang.org/x/sys` to `go.mod` and implement `WindowsBridge` in `internal/win32/` (split cleanly into `hotkey_windows.go`, `clipboard_windows.go`, `input_windows.go`, `toast_windows.go`).
-  2. **Hotkey loop:** Lock an OS thread (`runtime.LockOSThread()`), call `RegisterHotKey`, run a `GetMessageW` loop, and support live re-registration when the user changes their hotkey in Settings.
-  3. **Modifier release:** Poll `GetAsyncKeyState` for `VK_CONTROL`, `VK_MENU` (Alt), `VK_SHIFT`, and `VK_LWIN`/`VK_RWIN` every 10ms until released (capped at ~150ms) before injecting `Ctrl+C`.
-  4. **Clipboard capture:** Record `GetClipboardSequenceNumber()`, inject `Ctrl+C` via `SendInput`, and poll `GetClipboardSequenceNumber()` every 15ms (up to ~350ms) until it changes before reading `CF_UNICODETEXT`.
-  5. **Foreground app check:** Call `GetForegroundWindow` -> `GetWindowThreadProcessId` -> `OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION)` -> `QueryFullProcessImageNameW` -> base filename (e.g., `WindowsTerminal.exe`).
-  6. **Tests:** Add `internal/pipeline/pipeline_test.go` using a mock `OSBridge` to verify Direct Replace + restore, Blocklist -> Clipboard-Only fallback, and LLM error -> clipboard restore.
-
-### Phase 2 — Pure-Go System Tray & Live Config State
-* **Goal:** Give instant tray-level control without ever opening a browser window.
-* **How we will build it:**
-  1. Add a zero-CGO Windows tray package (`gogpu/systray` or `energye/systray`) in `internal/tray/tray.go`.
-  2. Wire a thread-safe config store shared between `tray`, `pipeline`, and `server` so toggling **Enabled**, **Direct Replace vs. Clipboard-Only**, or **Active Provider** from the tray persists immediately to `%APPDATA%\GrammarManager\config.json` and reflects in the localhost UI (and vice versa).
-  3. Start the `127.0.0.1` settings HTTP server lazily on first "Open Settings" click (or bind on localhost with minimal idle footprint) and launch the default browser via `rundll32 url.dll,FileProtocolHandler`.
-
-### Phase 3 — Embedded TypeScript Settings UI (`ui/`)
-* **Goal:** Clean, responsive Light/Dark settings page embedded directly inside the Go `.exe`.
-* **How we will build it:**
-  1. Build a lightweight vanilla TypeScript + Vite app in `ui/src/` (no heavy framework) with WCAG AA/AAA Light & Dark themes.
-  2. Provide sections for: **Provider Profiles** (add/edit/delete OpenAI-compatible endpoints, drag/reorder fallback priority, "Test Connection" button), **Hotkey & Mode** (Direct Replace vs. Clipboard-Only, Toast toggle), **App Blocklist** (comma/tag list of `.exe` names), and **System Prompt** editor with reset-to-default.
-  3. Run `npm run build` in CI (and on release) so Vite outputs into `internal/server/static/` right before `go build`, producing a single standalone `grammar-manager.exe`.
-
-### Phase 4 — Packaging, Autostart & Cloud Releases
-* **Goal:** Polished Windows daily-driver distribution.
-* **How we will build it:**
-  1. Build with `-ldflags="-H=windowsgui -s -w"` in GitHub Actions so no console window flashes on launch.
-  2. Add optional "Start with Windows" tray toggle (writing/removing `HKCU\Software\Microsoft\Windows\CurrentVersion\Run\GrammarManager`).
-  3. Attach portable `grammar-manager.exe` binaries on tag-triggered `vX.Y.Z` GitHub Releases.
+## Implementation Status (v1 Complete)
+- **Phase 1 (Complete):** Zero-CGO Win32 OS layer (`hotkey_windows.go`, `input_windows.go`, `clipboard_windows.go`, `toast_windows.go`, `win32_stub.go`), `ParseHotkey` tests, `ERROR_TEXT_INCOMPATIBLE_WITH_REQUEST` sentinel, `TestConnection`, and mock `OSBridge` pipeline tests.
+- **Phase 2 (Complete):** Thread-safe `config.Store` with subscribers, pure-Go `Shell_NotifyIconW` Windows system tray with live toggles & balloon notifications, lazy `127.0.0.1` `SettingsServer` (`/api/config`, `/api/test-provider`, `/api/health`) + loopback `Host`/`Origin` guard + tests, and `main.go` wiring.
+- **Phase 3 (Complete):** Responsive WCAG AA/AAA Light & Dark settings UI in `ui/src/` with hotkey recorder, provider profile CRUD, fallback ordering, live connection tests, app blocklist chips, and system prompt editor. `internal/server/static/` holds Vite build output only.
+- **Phase 4 (Complete):** Pure-Go `advapi32.dll` HKCU Run autostart manager (`autostart_windows.go`), single-instance mutex guard, CI (`ci.yml`) with portable-exe artifact upload, and tag-triggered Windows GUI release workflow (`release.yml`).
+- **Post-review hardening:** Fixed a non-compiling `append` literal in `config.Store`, replaced every `uintptr` → `unsafe.Pointer` clipboard cast with bounded `RtlMoveMemory` copies (restores `go vet`), removed duplicate hand-written UI assets, added the single-instance guard, added the loopback/CSRF guard, and enabled `npm ci` with a committed lockfile.

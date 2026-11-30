@@ -16,7 +16,7 @@ jobs:
         shell: pwsh
         run: |
           $bomErrors = @()
-          Get-ChildItem -Recurse -File -Include *.md,*.yml,*.yaml,*.json,*.go,*.ts,*.tsx | Where-Object { $_.FullName -notmatch '\\node_modules\\|\\reference\\' } | ForEach-Object {
+          Get-ChildItem -Recurse -File -Include *.md,*.yml,*.yaml,*.json,*.go,*.ts,*.tsx,*.js,*.css,*.html | Where-Object { $_.FullName -notmatch '\\node_modules\\|\\reference\\' } | ForEach-Object {
             $bytes = [System.IO.File]::ReadAllBytes($_.FullName)
             if ($bytes.Length -ge 3 -and $bytes[0] -eq 0xEF -and $bytes[1] -eq 0xBB -and $bytes[2] -eq 0xBF) {
               $bomErrors += $_.FullName
@@ -28,6 +28,17 @@ jobs:
           }
           Write-Host "UTF-8 no-BOM check passed."
 
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+
+      - name: Type-check and build embedded settings UI
+        working-directory: ui
+        run: |
+          npm ci
+          npm run build
+
       - name: Set up Go
         uses: actions/setup-go@v5
         with:
@@ -37,3 +48,14 @@ jobs:
         run: |
           go vet ./...
           go test -v ./...
+
+      - name: Build portable Windows binary
+        run: |
+          go build -trimpath -ldflags="-H=windowsgui -s -w" -o build/grammar-manager.exe ./cmd/grammar-manager
+
+      - name: Upload portable exe artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: grammar-manager-exe
+          path: build/grammar-manager.exe
+          if-no-files-found: error

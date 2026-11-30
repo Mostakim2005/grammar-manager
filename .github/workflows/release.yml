@@ -1,0 +1,48 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*"
+
+permissions:
+  contents: write
+
+jobs:
+  release-windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+
+      - name: Build embedded settings UI
+        working-directory: ui
+        run: |
+          npm install
+          npm run build
+
+      - name: Set up Go
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+
+      - name: Test and build portable Windows GUI binary
+        shell: pwsh
+        run: |
+          go vet ./...
+          go test -v ./...
+          go build -ldflags="-H=windowsgui -s -w" -o grammar-manager.exe ./cmd/grammar-manager
+          $hash = (Get-FileHash -Algorithm SHA256 grammar-manager.exe).Hash.ToLower()
+          "$hash  grammar-manager.exe" | Set-Content -NoNewline -Encoding utf8NoBOM grammar-manager.exe.sha256
+
+      - name: Publish GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          files: |
+            grammar-manager.exe
+            grammar-manager.exe.sha256
+          generate_release_notes: true

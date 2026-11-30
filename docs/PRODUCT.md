@@ -10,22 +10,27 @@ Grammar Manager is a razor-thin, invisible-until-needed Windows utility (~10-15 
 ### [FEATURE: System-Wide-Grammar-Fix] | Aliases: grammar fix, hotkey rewrite, direct replace, clipboard restore
 > **1-Line Summary:** Highlight text in any Windows app, trigger a global hotkey, replace it in place with LLM-corrected text, and restore the original clipboard.
 * **Links:** `[FLOW: Hotkey-Clipboard-Pipeline]`, `[TRAP: Modifier-Key-Release-Timing]`, `[TRAP: Clipboard-Rich-Format-Preservation]`, `[TRAP: Clipboard-Polling-Over-Fixed-Sleep]`, `[TRAP: Overlapping-Hotkey-Serialization]`
-* **Verified By:** `go test ./internal/pipeline/...` *(Phase 1 mock `OSBridge` tests)*
+* **Verified By:** `internal/pipeline/pipeline_test.go :: TestHandleTriggerDirectReplaceAndRestore`, `internal/pipeline/pipeline_test.go :: TestHandleTriggerLLMErrorRestoresClipboard`
 
 ### [FEATURE: Tray-Quick-Controls] | Aliases: system tray, tray toggles, quick settings, localhost UI
-> **1-Line Summary:** Pure-Go Windows system tray icon with instant toggles (enable/disable hotkeys, switch active provider profile, toggle Direct Replace vs. Clipboard-Only) plus a button to open the embedded TypeScript settings UI on `localhost`.
-* **Links:** `[SUBSYSTEM: Tray-And-Localhost-UI]`
-* **Verified By:** `go test ./internal/server/...` *(Phase 2-3 HTTP API & tray state tests)*
+> **1-Line Summary:** Pure-Go Windows system tray icon with instant toggles (enable/disable hotkeys, switch active provider profile, toggle Direct Replace vs. Clipboard-Only, toggle Start with Windows) plus a button to open the embedded TypeScript settings UI on `localhost`.
+* **Links:** `[SUBSYSTEM: Tray-And-Localhost-UI]`, `[DECISION: Named-Mutex-Single-Instance]`, `[TRAP: Loopback-Settings-CSRF]`
+* **Verified By:** `internal/server/server_test.go :: TestSettingsServerConfigAndHealth`, `internal/server/server_test.go :: TestSettingsServerRejectsNonLoopbackHost`
 
 ### [FEATURE: Multi-Provider-Profiles] | Aliases: openai compatible, gemini, groq, openrouter, deepseek, ollama, fallback
 > **1-Line Summary:** Single OpenAI-compatible HTTP client supporting multiple named provider profiles (cloud or local Ollama) with ordered automatic fallback on error or timeout.
 * **Links:** `[SUBSYSTEM: LLM-Provider-Router]`, `[DECISION: Single-OpenAI-Compatible-Client]`
-* **Verified By:** `internal/llm/router_test.go :: TestRouterFallback`
+* **Verified By:** `internal/llm/router_test.go :: TestRouterFallback`, `internal/llm/router_test.go :: TestRouterTestConnection`
 
 ### [FEATURE: App-Blocklist-Per-App-Mode] | Aliases: app blocklist, foreground window, terminal safety, clipboard only fallback
 > **1-Line Summary:** Inspects the active foreground executable (e.g., `WindowsTerminal.exe`, `Code.exe`) and automatically falls back to Clipboard-Only + toast notification instead of simulating `Ctrl+V`.
 * **Links:** `[FLOW: Hotkey-Clipboard-Pipeline]`, `[SUBSYSTEM: Win32-Input-And-Window]`
-* **Verified By:** `internal/config/config_test.go :: TestConfigRoundTripAndBlocklist`
+* **Verified By:** `internal/config/config_test.go :: TestConfigRoundTripAndBlocklist`, `internal/pipeline/pipeline_test.go :: TestHandleTriggerBlocklistFallsBackToClipboardOnly`
+
+### [FEATURE: Start-With-Windows] | Aliases: autostart, run at login, hkcu run
+> **1-Line Summary:** Optional HKCU `Run` registration so the daemon launches at login, toggled from the tray or the settings page and reflected back into live config on startup.
+* **Links:** `[SUBSYSTEM: Win32-Input-And-Window]`, `[FEATURE: Tray-Quick-Controls]`
+* **Verified By:** `internal/win32/autostart_windows.go :: SetAutostart` *(Windows-only; exercised by manual smoke test)*
 
 ---
 

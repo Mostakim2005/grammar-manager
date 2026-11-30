@@ -13,6 +13,11 @@ import (
 	"github.com/Mostakim2005/grammar-manager/internal/config"
 )
 
+const incompatibleSentinel = "ERROR_TEXT_INCOMPATIBLE_WITH_REQUEST"
+
+// ErrIncompatibleText indicates the model flagged the selection as unsuitable for grammar editing.
+var ErrIncompatibleText = errors.New("selected text is incompatible with grammar correction")
+
 // Router calls OpenAI-compatible chat completion endpoints with ordered fallback.
 type Router struct {
 	Client *http.Client
@@ -46,11 +51,37 @@ func (r *Router) FixGrammar(ctx context.Context, cfg config.Config, input string
 	for _, p := range order {
 		out, err := r.callProfile(ctx, p, cfg.SystemPrompt, input)
 		if err == nil && strings.TrimSpace(out) != "" {
+			if strings.TrimSpace(out) == incompatibleSentinel {
+				return "", p.Name, ErrIncompatibleText
+			}
 			return out, p.Name, nil
+		}
+		if err == nil {
+			err = errors.New("empty response")
 		}
 		errs = append(errs, fmt.Sprintf("%s: %v", p.Name, err))
 	}
 	return "", "", fmt.Errorf("all providers failed (%s)", strings.Join(errs, "; "))
+}
+
+// TestConnection verifies a single provider profile responds to a minimal chat completion request.
+func (r *Router) TestConnection(ctx context.Context, p config.ProviderProfile) (time.Duration, error) {
+	if strings.TrimSpace(p.BaseURL) == "" {
+		return 0, errors.New("baseUrl is required")
+	}
+	if strings.TrimSpace(p.Model) == "" {
+		return 0, errors.New("model is required")
+	}
+	start := time.Now()
+	out, err := r.callProfile(ctx, p, "Reply with OK.", "ping")
+	elapsed := time.Since(start)
+	if err != nil {
+		return elapsed, err
+	}
+	if strings.TrimSpace(out) == "" {
+		return elapsed, errors.New("provider returned empty content")
+	}
+	return elapsed, nil
 }
 
 func buildAttemptOrder(cfg config.Config) []config.ProviderProfile {
