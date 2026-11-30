@@ -7,12 +7,12 @@ on:
     branches: [main]
 
 jobs:
-  docs-and-hygiene:
+  verify:
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
 
-      - name: Verify UTF-8 without BOM and doc headers
+      - name: Verify UTF-8 without BOM
         shell: pwsh
         run: |
           $bomErrors = @()
@@ -27,3 +27,13 @@ jobs:
             exit 1
           }
           Write-Host "UTF-8 no-BOM check passed."
+
+      - name: Set up Go
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+
+      - name: Go vet and unit tests
+        run: |
+          go vet ./...
+          go test -v ./...

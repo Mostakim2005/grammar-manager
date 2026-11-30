@@ -1,0 +1,4 @@
+/* Phase 3: WCAG AA/AAA Light & Dark theme tokens */
+:root {
+  color-scheme: light dark;
+}
