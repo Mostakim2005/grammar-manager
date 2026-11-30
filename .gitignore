@@ -1,0 +1,28 @@
+# Binaries & build outputs
+*.exe
+*.dll
+*.so
+*.dylib
+/bin/
+/dist/
+/build/
+/preview/
+
+# Node / TypeScript
+node_modules/
+.vite/
+
+# Go
+*.test
+*.out
+
+# Environment & secrets
+.env
+.env.*
+*.local.json
+
+# OS & editors
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
