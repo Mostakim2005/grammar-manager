@@ -12,11 +12,12 @@ import (
 
 // Runner serializes hotkey triggers so overlapping presses never corrupt the clipboard.
 type Runner struct {
-	mu       sync.Mutex
-	lastRun  time.Time
-	Debounce time.Duration
-	OS       win32.OSBridge
-	Router   *llm.Router
+	mu          sync.Mutex
+	lastRun     time.Time
+	Debounce    time.Duration
+	SettleDelay time.Duration
+	OS          win32.OSBridge
+	Router      *llm.Router
 }
 
 // HandleTrigger executes one grammar-fix cycle respecting DirectReplace and App Blocklist.
@@ -31,7 +32,7 @@ func (r *Runner) HandleTrigger(ctx context.Context, cfg config.Config) error {
 	if debounce <= 0 {
 		debounce = 400 * time.Millisecond
 	}
-	if time.Since(r.lastRun) < debounce {
+	if !r.lastRun.IsZero() && time.Since(r.lastRun) < debounce {
 		return nil
 	}
 	r.lastRun = time.Now()
@@ -48,7 +49,11 @@ func (r *Runner) HandleTrigger(ctx context.Context, cfg config.Config) error {
 		return err
 	}
 
-	fixed, _, err := r.Router.FixGrammar(ctx, cfg, selected)
+	preset := cfg.ActivePresetOrFirst()
+	effCfg := cfg
+	effCfg.SystemPrompt = config.ComposePresetPrompt(preset, cfg.SystemPrompt)
+
+	fixed, _, err := r.Router.FixGrammar(ctx, effCfg, selected)
 	if err != nil {
 		_ = r.OS.RestoreClipboardText(origClip, hadClip)
 		if cfg.ShowToasts {
@@ -72,7 +77,10 @@ func (r *Runner) HandleTrigger(ctx context.Context, cfg config.Config) error {
 	if err := r.OS.PasteClipboard(); err != nil {
 		return err
 	}
-	// Phase 1: short settle delay (~120ms) before restoring clipboard so target app finishes reading paste.
-	time.Sleep(120 * time.Millisecond)
+	settle := r.SettleDelay
+	if settle <= 0 {
+		settle = 120 * time.Millisecond
+	}
+	time.Sleep(settle)
 	return r.OS.RestoreClipboardText(origClip, hadClip)
 }

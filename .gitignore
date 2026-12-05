@@ -29,3 +29,5 @@ node_modules/
 Thumbs.db
 .vscode/
 .idea/
+.ci-logs/
+.ci-report/

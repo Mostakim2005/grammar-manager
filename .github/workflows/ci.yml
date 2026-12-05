@@ -11,29 +11,82 @@ jobs:
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 2
 
-      - name: Verify UTF-8 without BOM
+      - name: Prepare CI log directory
+        shell: pwsh
+        run: New-Item -ItemType Directory -Path .ci-logs -Force | Out-Null
+
+      - name: 1. Set up Node.js & Build Embedded Settings UI
+        uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+
+      - name: Type-check and build embedded settings UI
+        working-directory: ui
         shell: pwsh
         run: |
-          $bomErrors = @()
-          Get-ChildItem -Recurse -File -Include *.md,*.yml,*.yaml,*.json,*.go,*.ts,*.tsx | Where-Object { $_.FullName -notmatch '\\node_modules\\|\\reference\\' } | ForEach-Object {
-            $bytes = [System.IO.File]::ReadAllBytes($_.FullName)
-            if ($bytes.Length -ge 3 -and $bytes[0] -eq 0xEF -and $bytes[1] -eq 0xBB -and $bytes[2] -eq 0xBF) {
-              $bomErrors += $_.FullName
-            }
-          }
-          if ($bomErrors.Count -gt 0) {
-            Write-Error "UTF-8 BOM detected in: $($bomErrors -join ', ')"
-            exit 1
-          }
-          Write-Host "UTF-8 no-BOM check passed."
+          $ErrorActionPreference = 'Stop'
+          'FAILED' | Set-Content ..\.ci-logs\01-ui-build.status -Encoding ascii
+          npm ci 2>&1 | Tee-Object -FilePath ..\.ci-logs\01-ui-build.log
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          npm run build 2>&1 | Tee-Object -FilePath ..\.ci-logs\01-ui-build.log -Append
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          'PASSED' | Set-Content ..\.ci-logs\01-ui-build.status -Encoding ascii
 
-      - name: Set up Go
+      - name: 2. Set up Go
         uses: actions/setup-go@v5
         with:
           go-version-file: go.mod
 
       - name: Go vet and unit tests
+        shell: pwsh
         run: |
-          go vet ./...
-          go test -v ./...
+          $ErrorActionPreference = 'Stop'
+          'FAILED' | Set-Content .ci-logs\02-go-tests.status -Encoding ascii
+          go vet ./... 2>&1 | Tee-Object -FilePath .ci-logs\02-go-tests.log
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          go test -v ./... 2>&1 | Tee-Object -FilePath .ci-logs\02-go-tests.log -Append
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          'PASSED' | Set-Content .ci-logs\02-go-tests.status -Encoding ascii
+
+      - name: 3. Build portable Windows binary
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          'FAILED' | Set-Content .ci-logs\03-build.status -Encoding ascii
+          go build -trimpath -ldflags="-H=windowsgui -s -w" -o build/grammar-manager.exe ./cmd/grammar-manager 2>&1 | Tee-Object -FilePath .ci-logs\03-build.log
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          'PASSED' | Set-Content .ci-logs\03-build.status -Encoding ascii
+
+      - name: 4. Structure, UTF-8 & Hygiene Checks
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          'FAILED' | Set-Content .ci-logs\04-structure-docs.status -Encoding ascii
+          python scripts/validate-repo.py 2>&1 | Tee-Object -FilePath .ci-logs\04-structure-docs.log
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          'PASSED' | Set-Content .ci-logs\04-structure-docs.status -Encoding ascii
+
+      - name: Upload portable exe artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: grammar-manager-exe
+          path: build/grammar-manager.exe
+          if-no-files-found: error
+
+      - name: Generate patch-ready CI failure report
+        if: failure()
+        shell: pwsh
+        run: python scripts/report-ci-failure.py --mode github
+
+      - name: Upload patch-ready CI failure report
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: ci-failure-report
+          path: .ci-report/*.md
+          include-hidden-files: true
+          if-no-files-found: error
+          retention-days: 14

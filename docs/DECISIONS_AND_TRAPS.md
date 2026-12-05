@@ -1,41 +1,60 @@
-# Grammar Manager — Decisions & Traps
+# Architectural Decisions, Waivers & Landmines (`DECISIONS_AND_TRAPS.md`)
+Records locked architectural decisions, rejected options, licensing hygiene rules, and Win32/Go engineering traps for `Grammar Manager`. *(1-line trap pointers live in root `AGENTS.md`; implementation anchors live in `docs/ARCHITECTURE.md`.)*
 
-## Architectural Decisions
+## 1. Architectural Decisions
 
-### [DECISION: Pure-Go-Tray-Plus-Localhost-UI] | Aliases: path a, no wails v1, zero cgo
-> **1-Line Summary:** `[DECIDED BY: HUMAN]` Build v1 as a pure-Go zero-CGO Windows tray daemon with live tray toggles and an embedded TypeScript localhost settings UI instead of forking Python/PySide6 (`WritingTools`) or starting with Wails v3.
-* **Links:** `[FEATURE: Tray-Quick-Controls]`, `[WISHLIST: Wails-Floating-Overlay]`
-* **Rationale:** Keeps idle RAM at ~10-15 MB, produces a single fast-compiling Windows `.exe` in GitHub Actions without MinGW/CGO, and leaves the Go core cleanly decoupled if a Wails v3 overlay is ever added later.
+### Pure-Go Tray + Embedded Localhost UI
+* **Decision Maker:** Human
+* **Rejected / Waived:** Forking Python/PySide6 (`WritingTools`) or starting with Wails v3.
+* **Chosen:** Pure-Go zero-CGO Windows tray daemon (`~10–15 MB` idle RAM) with live tray toggles and an embedded TypeScript localhost settings UI, compiling to a single `.exe` in CI without MinGW/CGO.
 
-### [DECISION: Single-OpenAI-Compatible-Client] | Aliases: openai api, multi provider
-> **1-Line Summary:** `[DECIDED BY: HUMAN]` Use one OpenAI-compatible HTTP client with named provider profiles and fallback rather than separate per-vendor SDKs.
-* **Links:** `[FEATURE: Multi-Provider-Profiles]`, `[SUBSYSTEM: LLM-Provider-Router]`
-* **Rationale:** Gemini, Groq, OpenRouter, DeepSeek, and local Ollama all expose OpenAI-compatible `/chat/completions` endpoints.
+### Zero External Go Dependencies
+* **Decision Maker:** Human
+* **Chosen:** Use Go standard library `syscall.NewLazyDLL` directly for Win32 input, clipboard, hotkey, tray (`Shell_NotifyIconW`), and registry (`advapi32.dll`) calls instead of third-party Go wrapper modules.
+
+### Single OpenAI-Compatible Client
+* **Decision Maker:** Human
+* **Chosen:** One `net/http` OpenAI-compatible client with named provider profiles and ordered fallback (covers Gemini, Groq, OpenRouter, DeepSeek, and local Ollama).
+
+### Named-Mutex Single Instance
+* **Decision Maker:** Agent
+* **Chosen:** Acquire `Local\GrammarManager.SingleInstance` via `CreateMutexW` before any subsystem starts so a second launch exits cleanly instead of registering duplicate hotkeys or racing on `Ctrl+C`.
+* **Code Anchors:** `internal/singleinstance/singleinstance_windows.go :: Acquire`, `cmd/grammar-manager/main.go :: main`
+
+### Vite Owns Embedded Static Output
+* **Decision Maker:** Agent
+* **Chosen:** `internal/server/static/` holds Vite build output from `ui/src/` only; never hand-edit static files because `vite build --emptyOutDir` deletes uncommitted hand edits.
+* **Code Anchors:** `ui/src/main.ts :: render`, `ui/package.json :: build`
+
+### Original Preset Text Only (License Hygiene)
+* **Decision Maker:** Agent
+* **Chosen:** Author all nine rewrite presets directly in `internal/config/config.go`; never vendor copied GPL-3.0 source, prompt text, or preset JSON from third-party repos.
+* **Code Anchors:** `internal/config/config.go :: DefaultPresets`, `internal/config/config.go :: ComposePresetPrompt`, `internal/config/config.go :: Config.ResolvePreset`
 
 ---
 
-## Engineering Traps
+## 2. Engineering Traps
 
-### [TRAP: Modifier-Key-Release-Timing] | Aliases: hotkey misfire, stuck ctrl, sendinput timing
-> **1-Line Summary:** Simulating `Ctrl+C` while the user's fingers are still holding hotkey modifiers (`Ctrl`/`Alt`/`Shift`) causes Windows to misfire or type stray characters.
-* **Links:** `[FLOW: Hotkey-Clipboard-Pipeline]`, `[SUBSYSTEM: Win32-Input-And-Window]`
-* **Protected Code Anchors:** `internal/win32/win32.go :: OSBridge`
-* **Rule:** Poll `GetAsyncKeyState` until modifier keys are released (with a short safety timeout of ~150ms) before dispatching `SendInput` for `Ctrl+C` or `Ctrl+V`.
+### Modifier Key Release Timing
+* **Rule:** Poll `GetAsyncKeyState` until modifier keys release (~150ms safety timeout) before dispatching `SendInput` for `Ctrl+C` or `Ctrl+V` so held hotkey modifiers don't cause misfires.
+* **Code Anchors:** `internal/win32/input_windows.go :: WindowsBridge.WaitModifiersReleased`
 
-### [TRAP: Clipboard-Rich-Format-Preservation] | Aliases: clipboard wipe, restore clipboard
-> **1-Line Summary:** Overwriting the clipboard during `Ctrl+C` / `Ctrl+V` wipes the user's previously copied content unless snapshotted and restored after paste completes.
-* **Links:** `[FEATURE: System-Wide-Grammar-Fix]`, `[FLOW: Hotkey-Clipboard-Pipeline]`
-* **Protected Code Anchors:** `internal/pipeline/pipeline.go :: Runner.HandleTrigger`
-* **Rule:** Snapshot `CF_UNICODETEXT` before simulating `Ctrl+C`, wait briefly (~120ms) after simulating `Ctrl+V` so the target app finishes reading the pasted text, and then restore the original clipboard content.
+### Clipboard Snapshot, Sequence Polling & Restore
+* **Rule:** Snapshot `CF_UNICODETEXT` before `Ctrl+C`, capture `GetClipboardSequenceNumber()` and poll every ~15ms (up to ~350ms) until it increments (Electron/browsers populate asynchronously), then wait ~120ms after `Ctrl+V` before restoring original clipboard text.
+* **Code Anchors:** `internal/pipeline/pipeline.go :: Runner.HandleTrigger`, `internal/win32/clipboard_windows.go :: WindowsBridge.CopySelection`
 
-### [TRAP: Clipboard-Polling-Over-Fixed-Sleep] | Aliases: slow electron copy, clipboard race, sequence number
-> **1-Line Summary:** Electron apps, browsers, and Word populate the Windows clipboard asynchronously after `Ctrl+C`; a fixed short sleep reads stale clipboard data.
-* **Links:** `[FLOW: Hotkey-Clipboard-Pipeline]`, `[SUBSYSTEM: Win32-Input-And-Window]`
-* **Protected Code Anchors:** `internal/win32/win32_windows.go :: WindowsBridge`
-* **Rule:** Capture `GetClipboardSequenceNumber()` right before sending `Ctrl+C` and poll it every ~15ms (up to ~350ms) until it increments before reading `CF_UNICODETEXT`.
+### Overlapping Hotkey Serialization
+* **Rule:** Guard the entire capture-LLM-paste cycle with a `sync.Mutex` and ignore triggers within a ~400ms debounce window.
+* **Code Anchors:** `internal/pipeline/pipeline.go :: Runner.HandleTrigger`
 
-### [TRAP: Overlapping-Hotkey-Serialization] | Aliases: double trigger, clipboard mutex, hotkey debounce
-> **1-Line Summary:** Rapidly pressing the global hotkey twice causes two concurrent `Ctrl+C` / restore sequences to race and corrupt the clipboard.
-* **Links:** `[FLOW: Hotkey-Clipboard-Pipeline]`, `[FEATURE: System-Wide-Grammar-Fix]`
-* **Protected Code Anchors:** `internal/pipeline/pipeline.go :: Runner.HandleTrigger`
-* **Rule:** Guard the entire capture-LLM-paste cycle with a `sync.Mutex` and ignore triggers within a short debounce window (~400ms).
+### Hotkey Thread Bound (`LockOSThread`)
+* **Rule:** `RegisterHotKey`, `UnregisterHotKey`, and `GetMessageW` must run on one `runtime.LockOSThread` goroutine; cross-thread rebinds must post `wmUpdateHotkey` via `PostThreadMessageW`.
+* **Code Anchors:** `internal/win32/hotkey_windows.go :: HotkeyManager.loop`, `internal/win32/hotkey_windows.go :: HotkeyManager.UpdateHotkey`
+
+### Never Cast Raw `uintptr` to `unsafe.Pointer`
+* **Rule:** Allocate a Go slice and copy across the Win32 boundary with `RtlMoveMemory` bounded by `GlobalSize`; `uintptr` -> `unsafe.Pointer` triggers `go vet` errors and GC hazards.
+* **Code Anchors:** `internal/win32/clipboard_windows.go :: readUnicodeTextLocked`, `internal/win32/clipboard_windows.go :: WindowsBridge.WriteClipboardText`
+
+### Loopback Settings Server CSRF Guard
+* **Rule:** Reject any request whose `Host` is not `127.0.0.1`/`localhost`/`::1`, and reject non-`GET` requests whose `Origin` does not match the loopback host.
+* **Code Anchors:** `internal/server/server.go :: requireLoopback`, `internal/server/server.go :: isLoopbackHost`
