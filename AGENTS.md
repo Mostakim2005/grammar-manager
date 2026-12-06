@@ -6,7 +6,7 @@
 * **Build Windows GUI Binary:** `go build -ldflags="-H=windowsgui -s -w" -o grammar-manager.exe ./cmd/grammar-manager`
 * **Launch Daemon:** `.\grammar-manager.exe` *(system tray icon + lazy `127.0.0.1` localhost settings server)*
 * **If Broken:** Run `go vet ./...`, `go test -v ./...`, and `python scripts/validate-repo.py`; check Section 5 traps and `docs/DECISIONS_AND_TRAPS.md` before changing code.
-* **Doc Impact Check:** `python "%USERPROFILE%\.agent-templates\skills\repo-sync\scripts\doc_graph.py" impact --git-diff .`
+* **Doc Impact Check:** `python "%USERPROFILE%\.agent-framework\skills\repo-sync\scripts\doc_graph.py" impact --git-diff .`
 
 ## 2. Repository Identity & Stack
 * **Project Name:** Grammar Manager (`grammar-manager`)
