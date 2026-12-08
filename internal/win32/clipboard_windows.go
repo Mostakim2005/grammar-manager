@@ -5,6 +5,8 @@ package win32
 import (
 	"context"
 	"fmt"
+	"runtime"
+	"strings"
 	"syscall"
 	"time"
 	"unsafe"
@@ -17,7 +19,7 @@ const (
 	clipboardOpenRetries = 10
 	clipboardOpenDelay   = 10 * time.Millisecond
 	clipboardPollTick    = 15 * time.Millisecond
-	clipboardPollMax     = 350 * time.Millisecond
+	clipboardPollMax     = 500 * time.Millisecond
 	maxClipboardRunes    = 4 * 1024 * 1024
 )
 
@@ -37,10 +39,17 @@ var (
 	procRtlMoveMem   = kernel32.NewProc("RtlMoveMemory")
 )
 
-func openClipboardWithRetry() error {
+func (w *WindowsBridge) clipboardOwner() uintptr {
+	if w != nil && w.OwnerHWND != nil {
+		return w.OwnerHWND()
+	}
+	return 0
+}
+
+func openClipboardWithRetry(owner uintptr) error {
 	var lastErr error
 	for i := 0; i < clipboardOpenRetries; i++ {
-		ok, _, err := procOpenClipboard.Call(0)
+		ok, _, err := procOpenClipboard.Call(owner)
 		if ok != 0 {
 			return nil
 		}
@@ -87,7 +96,10 @@ func readUnicodeTextLocked() (string, bool, error) {
 
 // SnapshotClipboardText reads CF_UNICODETEXT from the Windows clipboard without altering it.
 func (w *WindowsBridge) SnapshotClipboardText() (string, bool, error) {
-	if err := openClipboardWithRetry(); err != nil {
+	runtime.LockOSThread()
+	defer runtime.UnlockOSThread()
+
+	if err := openClipboardWithRetry(w.clipboardOwner()); err != nil {
 		return "", false, err
 	}
 	defer procCloseClipboard.Call()
@@ -96,11 +108,15 @@ func (w *WindowsBridge) SnapshotClipboardText() (string, bool, error) {
 
 // WriteClipboardText replaces the Windows clipboard with UTF-16 text.
 func (w *WindowsBridge) WriteClipboardText(text string) error {
-	u16, err := syscall.UTF16FromString(text)
+	clean := strings.ReplaceAll(text, "\x00", "")
+	u16, err := syscall.UTF16FromString(clean)
 	if err != nil {
 		return err
 	}
-	if err := openClipboardWithRetry(); err != nil {
+	runtime.LockOSThread()
+	defer runtime.UnlockOSThread()
+
+	if err := openClipboardWithRetry(w.clipboardOwner()); err != nil {
 		return err
 	}
 	defer procCloseClipboard.Call()
@@ -131,7 +147,10 @@ func (w *WindowsBridge) WriteClipboardText(text string) error {
 // RestoreClipboardText restores the previously snapshotted clipboard text or clears it if empty.
 func (w *WindowsBridge) RestoreClipboardText(text string, hadText bool) error {
 	if !hadText {
-		if err := openClipboardWithRetry(); err != nil {
+		runtime.LockOSThread()
+		defer runtime.UnlockOSThread()
+
+		if err := openClipboardWithRetry(w.clipboardOwner()); err != nil {
 			return err
 		}
 		defer procCloseClipboard.Call()
@@ -142,10 +161,10 @@ func (w *WindowsBridge) RestoreClipboardText(text string, hadText bool) error {
 }
 
 // CopySelection injects Ctrl+C and polls GetClipboardSequenceNumber until the target app updates the clipboard.
-func (w *WindowsBridge) CopySelection(ctx context.Context) (string, error) {
+func (w *WindowsBridge) CopySelection(ctx context.Context) (string, bool, error) {
 	seqBefore := getClipboardSequenceNumber()
 	if err := sendCtrlCombo(vkC); err != nil {
-		return "", err
+		return "", false, err
 	}
 	deadline := time.Now().Add(clipboardPollMax)
 	changed := false
@@ -159,15 +178,15 @@ func (w *WindowsBridge) CopySelection(ctx context.Context) (string, error) {
 		}
 		select {
 		case <-ctx.Done():
-			return "", ctx.Err()
+			return "", false, ctx.Err()
 		case <-time.After(clipboardPollTick):
 		}
 	}
 	if !changed {
-		return "", nil
+		return "", false, nil
 	}
 	text, _, err := w.SnapshotClipboardText()
-	return text, err
+	return text, true, err
 }
 
 // PasteClipboard injects Ctrl+V into the active foreground application.

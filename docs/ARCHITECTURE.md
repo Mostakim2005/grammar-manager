@@ -11,7 +11,7 @@ internal/config/store.go           # Thread-safe live config.Store with atomic s
 internal/llm/router.go             # OpenAI-compatible net/http client + fallback + sentinel + TestConnection
 internal/pipeline/pipeline.go      # Mutex + debounce orchestrator connecting Win32 <-> LLM
 internal/win32/win32.go            # OSBridge & HotkeyListener interfaces + cross-platform ParseHotkey
-internal/win32/*_windows.go        # Zero-CGO Win32 syscalls (hotkey, input, clipboard, toast, autostart)
+internal/win32/*_windows.go        # Zero-CGO Win32 syscalls (hotkey, input, clipboard, popup, toast, autostart)
 internal/win32/*_stub.go           # Non-Windows stubs for cross-platform compilation & tests
 internal/singleinstance/           # Named-mutex guard so only one daemon instance runs
 internal/tray/tray.go              # System tray Actions interface
@@ -26,10 +26,11 @@ ui/                                # Vanilla TypeScript + Vite settings frontend
 ## 2. Core Subsystems & Flows
 
 ### Hotkey -> Clipboard -> LLM Pipeline
-* **Overview:** Pressing the global hotkey acquires the pipeline mutex and enforces a debounce window, waits for physical modifier keys to release, checks whether the active window is on the auto-paste blocklist, snapshots the clipboard, copies highlighted text using clipboard sequence polling, routes through the active OpenAI-compatible profile (with automatic fallback), and either pastes in place + restores the clipboard or keeps the result on the clipboard with a Windows tray balloon notification.
+* **Overview:** Pressing the global hotkey uses `TryLock()` to drop overlapping triggers within the pipeline/debounce window, waits for physical modifier keys to release, captures the foreground HWND and executable name, snapshots any existing clipboard text, copies highlighted text using clipboard sequence polling, optionally shows a native Win32 cursor/caret preset popup (`SelectPresetPopup`), routes through the active OpenAI-compatible profile (with automatic fallback), refocuses/verifies the original HWND before auto-pasting, and restores prior text or keeps the fixed text on the clipboard on focus drift, blocklisted apps, or Clipboard-Only mode.
 * **Code Anchors:**
   * `internal/pipeline/pipeline.go :: Runner.HandleTrigger`
   * `internal/config/config.go :: Config.IsBlocklisted`
+  * `internal/win32/popup_windows.go :: WindowsBridge.SelectPresetPopup`
 
 ```mermaid
 flowchart TD
@@ -51,15 +52,18 @@ flowchart TD
     MODE -- "Yes (Safe Mode)" --> CLIP["Keep Result on Clipboard -> Windows Toast"]:::ui
 ```
 
-### Win32 Input, Clipboard & Window Layer
-* **Overview:** Zero-CGO Win32 wrapper using `syscall.NewLazyDLL` for `RegisterHotKey`, `GetAsyncKeyState`, `SendInput`, clipboard APIs, foreground process resolution, and HKCU Run autostart.
+### Win32 Input, Clipboard, Popup & Window Layer
+* **Overview:** Zero-CGO Win32 wrapper using `syscall.NewLazyDLL` for `RegisterHotKey`, `GetAsyncKeyState`, `SendInput`, thread-pinned clipboard APIs, native cursor/caret popup menu (`TrackPopupMenuEx`), foreground HWND tracking/refocus, and HKCU Run autostart.
 * **Code Anchors:**
   * `internal/win32/win32.go :: OSBridge`
   * `internal/win32/hotkey_windows.go :: HotkeyManager`
   * `internal/win32/input_windows.go :: WindowsBridge.WaitModifiersReleased`
+  * `internal/win32/input_windows.go :: WindowsBridge.ForegroundWindow`
+  * `internal/win32/input_windows.go :: WindowsBridge.FocusWindow`
+  * `internal/win32/input_windows.go :: WindowsBridge.ForegroundProcessName`
   * `internal/win32/clipboard_windows.go :: WindowsBridge.CopySelection`
   * `internal/win32/clipboard_windows.go :: readUnicodeTextLocked`
-  * `internal/win32/input_windows.go :: WindowsBridge.ForegroundProcessName`
+  * `internal/win32/popup_windows.go :: WindowsBridge.SelectPresetPopup`
   * `internal/win32/autostart_windows.go :: SetAutostart`
   * `internal/singleinstance/singleinstance_windows.go :: Acquire`
 
@@ -72,11 +76,13 @@ flowchart TD
   * `internal/llm/router.go :: Router.callProfile`
 
 ### Tray & Lazy Localhost UI
-* **Overview:** Native pure-Go Windows system tray menu with live state toggles (`Active/Paused`, `Direct Replace/Clipboard-Only`, `Provider Profile`, `Start with Windows`) and a lazy `127.0.0.1` HTTP server serving embedded WCAG Light/Dark settings from `ui/src/`.
+* **Overview:** Native pure-Go Windows system tray menu with live state toggles (`Active/Paused`, `Direct Replace/Clipboard-Only`, `Show Preset Popup on Hotkey`, `Active Preset`, `Active Provider`, `Start with Windows`), `TaskbarCreated` recovery, and a lazy `127.0.0.1` HTTP server guarded by per-session `X-GM-Token`, API key redaction, and strict CSP serving embedded WCAG Light/Dark settings from `ui/src/`.
 * **Code Anchors:**
   * `internal/config/store.go :: Store`
   * `internal/tray/tray_windows.go :: Tray.Run`
+  * `internal/tray/tray_windows.go :: Tray.UpdateTooltip`
   * `internal/server/server.go :: SettingsServer`
+  * `internal/server/server.go :: SettingsServer.Token`
   * `internal/server/server.go :: requireLoopback`
   * `internal/server/assets.go :: StaticAssets`
   * `cmd/grammar-manager/main.go :: main`

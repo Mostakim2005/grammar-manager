@@ -27,13 +27,14 @@ func (s *Store) Get() Config {
 
 // Replace atomically persists next and notifies all subscribers.
 func (s *Store) Replace(next Config) error {
-	snapshot := next.Clone()
+	snapshot := next.Normalize()
+	s.mu.Lock()
 	if s.path != "" {
 		if err := Save(s.path, snapshot); err != nil {
+			s.mu.Unlock()
 			return err
 		}
 	}
-	s.mu.Lock()
 	s.cfg = snapshot
 	subs := append([]func(Config){}, s.subscribers...)
 	s.mu.Unlock()
@@ -49,6 +50,7 @@ func (s *Store) Update(mutate func(*Config)) (Config, error) {
 	s.mu.Lock()
 	next := s.cfg.Clone()
 	mutate(&next)
+	next = next.Normalize()
 	if s.path != "" {
 		if err := Save(s.path, next); err != nil {
 			s.mu.Unlock()

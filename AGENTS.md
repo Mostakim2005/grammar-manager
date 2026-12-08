@@ -3,9 +3,10 @@
 
 ## 1. Run & Recover (Quickstart for Humans & Low-Quota Models)
 * **Build UI & Run Go Tests:** `cd ui && npm install && npm run build && cd .. && go test -v ./...`
-* **Build Windows GUI Binary:** `go build -ldflags="-H=windowsgui -s -w" -o grammar-manager.exe ./cmd/grammar-manager`
-* **Launch Daemon:** `.\grammar-manager.exe` *(system tray icon + lazy `127.0.0.1` localhost settings server)*
-* **If Broken:** Run `go vet ./...`, `go test -v ./...`, and `python scripts/validate-repo.py`; check Section 5 traps and `docs/DECISIONS_AND_TRAPS.md` before changing code.
+* **Diagnostics & Smoke Test:** `.\doctor.bat --json` and `.\doctor.bat --smoke` *(see `docs/RUNBOOK.md`)*
+* **Build Windows GUI Binary:** `go build -ldflags="-H=windowsgui -s -w" -o build/grammar-manager.exe ./cmd/grammar-manager`
+* **Launch Daemon:** `.\build\grammar-manager.exe` *(system tray icon + lazy `127.0.0.1` localhost settings server)*
+* **If Broken:** Run `.\doctor.bat --smoke`, `go vet ./...`, and `python scripts/validate-repo.py`; check Section 5 traps, `docs/RUNBOOK.md`, and `docs/DECISIONS_AND_TRAPS.md` before changing code.
 * **Doc Impact Check:** `python "%USERPROFILE%\.agent-framework\skills\repo-sync\scripts\doc_graph.py" impact --git-diff .`
 
 ## 2. Repository Identity & Stack
@@ -27,18 +28,19 @@
 * `cmd/grammar-manager/` — Daemon entrypoint wiring `config.Store`, `win32.HotkeyManager`, `pipeline.Runner`, `tray.Tray`, and lazy `server.SettingsServer`
 * `internal/{config,llm,pipeline,win32,tray,server,singleinstance}/` — Core Go packages (`*_windows.go` + `*_stub.go` build tags)
 * `ui/` — Embedded TypeScript localhost settings UI (`ui/src/`); `npm run build` regenerates `internal/server/static/`
-* `scripts/` — `validate-repo.py` and `report-ci-failure.py` (shared Agents Framework CI helpers)
-* `docs/` — `PRODUCT.md` (Intent), `DECISIONS_AND_TRAPS.md` (Choices & Traps), `ARCHITECTURE.md` (Execution)
+* `scripts/` — `validate-repo.py`, `report-ci-failure.py`, and `doctor.py` (with root `doctor.bat`)
+* `docs/` — `PRODUCT.md` (Intent), `DECISIONS_AND_TRAPS.md` (Choices & Traps), `ARCHITECTURE.md` (Execution), `RUNBOOK.md` (Operations)
 * `reference/WritingTools/` — Local-only gitignored clone of `theJayTea/WritingTools`
 
 ## 5. Critical Trap Warnings (1-Line Pointers)
 *(Full rationale and `file :: symbol` anchors live in `docs/DECISIONS_AND_TRAPS.md`.)*
-* **Modifier Key Release Timing:** Poll `GetAsyncKeyState` until modifier keys release before `SendInput`.
-* **Clipboard Rich-Format Snapshot & Polling:** Snapshot clipboard before `Ctrl+C`, poll `GetClipboardSequenceNumber()` instead of fixed sleep, and restore after `Ctrl+V` settles (~120ms).
-* **Overlapping Hotkey Serialization:** Serialize triggers with a mutex + debounce window.
-* **Hotkey Thread Bound:** `RegisterHotKey`/`UnregisterHotKey`/`GetMessageW` must share one `LockOSThread` thread; cross-thread rebinds go through `PostThreadMessageW`.
+* **Modifier Key Release Timing:** Poll `GetAsyncKeyState` up to ~500ms and fail with `ErrModifiersHeld` if still held before `SendInput`.
+* **Clipboard Thread Affinity & Non-Text Safety:** Pin `LockOSThread()` across `OpenClipboard(ownerHWND)`..`CloseClipboard`, poll `GetClipboardSequenceNumber()`, and never call `EmptyClipboard()` when `hadText == false` or `!changed`.
+* **Foreground HWND Drift & Popup Refocus:** Verify `ForegroundWindow() == origHWND` (refocusing after `SelectPresetPopup`) before `Ctrl+V`; fall back to Clipboard-Only on drift.
+* **Overlapping Hotkey Drop:** Use `TryLock()` + post-run debounce so in-flight LLM triggers drop overlapping presses instead of queuing.
+* **Hotkey Thread Bound & Rollback:** `PeekMessageW` initializes the `LockOSThread` queue; keep the loop alive on startup failure and roll back failed live rebinds.
 * **Unsafe Pointer From `uintptr`:** Never convert a raw `uintptr` to `unsafe.Pointer`; copy via `RtlMoveMemory` into a Go slice.
-* **Loopback Settings CSRF:** Settings server must verify loopback `Host` and reject mismatched `Origin` on writes.
+* **Loopback Auth, Redaction & CSP:** Enforce `Host`, `Sec-Fetch-Site`/`Origin`, `X-GM-Token`, API key redaction (`RedactedAPIKeySentinel`), and strict `style-src 'self'` CSP.
 
 <!-- gitnexus:start -->
 # GitNexus — Code Intelligence

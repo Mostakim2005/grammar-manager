@@ -84,6 +84,7 @@ type Config struct {
 	SystemPrompt     string            `json:"systemPrompt"`
 	Presets          []Preset          `json:"presets"`
 	ActivePreset     string            `json:"activePreset"`
+	ShowPresetPopup  bool              `json:"showPresetPopup"`
 	SettingsPort     int               `json:"settingsPort"`
 	ShowToasts       bool              `json:"showToasts"`
 	StartWithWindows bool              `json:"startWithWindows"`
@@ -123,10 +124,36 @@ func DefaultConfig() Config {
 		SystemPrompt:     DefaultSystemPrompt,
 		Presets:          DefaultPresets(),
 		ActivePreset:     "Proofread",
+		ShowPresetPopup:  false,
 		SettingsPort:     38471,
 		ShowToasts:       true,
 		StartWithWindows: false,
 	}
+}
+
+// Normalize returns a deep-cloned Config with valid defaults restored for empty presets,
+// unknown activePreset, and out-of-range settingsPort.
+func (c Config) Normalize() Config {
+	out := c.Clone()
+	if len(out.Presets) == 0 {
+		out.Presets = DefaultPresets()
+	}
+	target := strings.TrimSpace(out.ActivePreset)
+	matched := false
+	for _, p := range out.Presets {
+		if strings.EqualFold(strings.TrimSpace(p.Name), target) {
+			out.ActivePreset = p.Name
+			matched = true
+			break
+		}
+	}
+	if !matched {
+		out.ActivePreset = out.Presets[0].Name
+	}
+	if out.SettingsPort < 1024 || out.SettingsPort > 65535 {
+		out.SettingsPort = 38471
+	}
+	return out
 }
 
 // Clone returns a deep copy of Config so callers cannot mutate shared slices.
@@ -203,23 +230,46 @@ func LoadOrDefault(path string) (Config, error) {
 	if err := json.Unmarshal(data, &cfg); err != nil {
 		return Config{}, err
 	}
-	return cfg, nil
+	return cfg.Normalize(), nil
 }
 
-// Save writes config atomically as UTF-8 JSON.
+// Save writes config atomically as UTF-8 JSON using a unique temp file.
 func Save(path string, cfg Config) error {
-	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+	dir := filepath.Dir(path)
+	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return err
 	}
 	data, err := json.MarshalIndent(cfg, "", "  ")
 	if err != nil {
 		return err
 	}
-	tmp := path + ".tmp"
-	if err := os.WriteFile(tmp, data, 0o600); err != nil {
+	f, err := os.CreateTemp(dir, "config-*.tmp")
+	if err != nil {
 		return err
 	}
-	return os.Rename(tmp, path)
+	tmp := f.Name()
+	cleanup := func() {
+		_ = f.Close()
+		_ = os.Remove(tmp)
+	}
+	if _, err := f.Write(data); err != nil {
+		cleanup()
+		return err
+	}
+	_ = f.Chmod(0o600)
+	if err := f.Sync(); err != nil {
+		cleanup()
+		return err
+	}
+	if err := f.Close(); err != nil {
+		_ = os.Remove(tmp)
+		return err
+	}
+	if err := os.Rename(tmp, path); err != nil {
+		_ = os.Remove(tmp)
+		return err
+	}
+	return nil
 }
 
 // IsBlocklisted checks whether an executable name should use clipboard-only mode.

@@ -2,9 +2,13 @@ package win32
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"strings"
 )
+
+// ErrModifiersHeld indicates modifier keys stayed physically pressed past the release timeout.
+var ErrModifiersHeld = errors.New("hotkey modifier keys remained held past timeout")
 
 // Win32 RegisterHotKey modifier flags.
 const (
@@ -25,11 +29,14 @@ type HotkeySpec struct {
 type OSBridge interface {
 	WaitModifiersReleased(ctx context.Context) error
 	ForegroundProcessName() (string, error)
+	ForegroundWindow() uintptr
+	FocusWindow(ctx context.Context, hwnd uintptr) bool
 	SnapshotClipboardText() (string, bool, error)
 	RestoreClipboardText(text string, hadText bool) error
-	CopySelection(ctx context.Context) (string, error)
+	CopySelection(ctx context.Context) (text string, changed bool, err error)
 	WriteClipboardText(text string) error
 	PasteClipboard() error
+	SelectPresetPopup(ctx context.Context, presetNames []string, activePreset string) (selected string, ok bool, err error)
 	ShowToast(title, message string) error
 }
 

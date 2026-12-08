@@ -23,7 +23,7 @@ const (
 	inputKeyboard    uint32 = 1
 	keyeventfKeyUp   uint32 = 0x0002
 	modifierPollTick        = 10 * time.Millisecond
-	modifierPollMax         = 150 * time.Millisecond
+	modifierPollMax         = 500 * time.Millisecond
 
 	processQueryLimitedInformation uint32 = 0x1000
 )
@@ -32,6 +32,7 @@ var (
 	procGetAsyncKeyState         = user32.NewProc("GetAsyncKeyState")
 	procSendInput                = user32.NewProc("SendInput")
 	procGetForegroundWindow      = user32.NewProc("GetForegroundWindow")
+	procSetForegroundWindow      = user32.NewProc("SetForegroundWindow")
 	procGetWindowThreadProcessID = user32.NewProc("GetWindowThreadProcessId")
 	procOpenProcess              = kernel32.NewProc("OpenProcess")
 	procCloseHandle              = kernel32.NewProc("CloseHandle")
@@ -53,7 +54,7 @@ type inputEvent struct {
 	padding   [8]byte
 }
 
-// WaitModifiersReleased polls GetAsyncKeyState until modifier keys are released (capped at ~150ms).
+// WaitModifiersReleased polls GetAsyncKeyState until modifier keys are released (capped at ~500ms).
 func (w *WindowsBridge) WaitModifiersReleased(ctx context.Context) error {
 	deadline := time.Now().Add(modifierPollMax)
 	for {
@@ -61,7 +62,7 @@ func (w *WindowsBridge) WaitModifiersReleased(ctx context.Context) error {
 			return nil
 		}
 		if time.Now().After(deadline) {
-			return nil
+			return ErrModifiersHeld
 		}
 		select {
 		case <-ctx.Done():
@@ -97,6 +98,37 @@ func sendCtrlCombo(vk uint16) error {
 		return fmt.Errorf("SendInput sent %d/%d events: %w", sent, len(events), err)
 	}
 	return nil
+}
+
+// ForegroundWindow returns the active foreground HWND.
+func (w *WindowsBridge) ForegroundWindow() uintptr {
+	hwnd, _, _ := procGetForegroundWindow.Call()
+	return hwnd
+}
+
+// FocusWindow attempts to restore focus to hwnd and polls until active or timed out.
+func (w *WindowsBridge) FocusWindow(ctx context.Context, hwnd uintptr) bool {
+	if hwnd == 0 {
+		return false
+	}
+	if w.ForegroundWindow() == hwnd {
+		return true
+	}
+	_, _, _ = procSetForegroundWindow.Call(hwnd)
+	deadline := time.Now().Add(150 * time.Millisecond)
+	for {
+		if w.ForegroundWindow() == hwnd {
+			return true
+		}
+		if time.Now().After(deadline) {
+			return false
+		}
+		select {
+		case <-ctx.Done():
+			return false
+		case <-time.After(10 * time.Millisecond):
+		}
+	}
 }
 
 // ForegroundProcessName resolves the active foreground window's executable basename (e.g., WindowsTerminal.exe).

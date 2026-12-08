@@ -4,6 +4,7 @@ import (
 	"context"
 	"log"
 	"sync"
+	"time"
 
 	"github.com/Mostakim2005/grammar-manager/internal/config"
 	"github.com/Mostakim2005/grammar-manager/internal/llm"
@@ -46,50 +47,7 @@ func main() {
 	settingsServer := server.NewSettingsServer(store, router)
 	hotkeys := win32.NewHotkeyManager()
 
-	var (
-		stateMu       sync.Mutex
-		boundHotkey   = initialCfg.Hotkey
-		lastAutostart = initialCfg.StartWithWindows
-	)
-
-	store.Subscribe(func(next config.Config) {
-		stateMu.Lock()
-		hotkeyChanged := next.Hotkey != "" && next.Hotkey != boundHotkey
-		if hotkeyChanged {
-			boundHotkey = next.Hotkey
-		}
-		autostartChanged := next.StartWithWindows != lastAutostart
-		if autostartChanged {
-			lastAutostart = next.StartWithWindows
-		}
-		stateMu.Unlock()
-
-		if hotkeyChanged {
-			if err := hotkeys.UpdateHotkey(next.Hotkey); err != nil {
-				log.Printf("rebind hotkey %q failed: %v", next.Hotkey, err)
-			}
-		}
-		if autostartChanged {
-			if err := win32.SetAutostart(next.StartWithWindows); err != nil {
-				log.Printf("set autostart=%v failed: %v", next.StartWithWindows, err)
-			}
-		}
-	})
-
-	if err := hotkeys.Start(initialCfg.Hotkey, func() {
-		if err := runner.HandleTrigger(context.Background(), store.Get()); err != nil {
-			log.Printf("pipeline trigger error: %v", err)
-		}
-	}); err != nil {
-		log.Printf("register initial hotkey %q failed: %v", initialCfg.Hotkey, err)
-	}
-	defer func() {
-		_ = hotkeys.Stop()
-		_ = settingsServer.Close()
-	}()
-
-	var appTray *tray.Tray
-	appTray = tray.New(tray.Actions{
+	appTray := tray.New(tray.Actions{
 		GetConfig: store.Get,
 		OnToggleEnabled: func(enabled bool) {
 			if _, err := store.Update(func(c *config.Config) {
@@ -105,11 +63,25 @@ func main() {
 				log.Printf("save directReplace toggle: %v", err)
 			}
 		},
+		OnTogglePresetPopup: func(enabled bool) {
+			if _, err := store.Update(func(c *config.Config) {
+				c.ShowPresetPopup = enabled
+			}); err != nil {
+				log.Printf("save showPresetPopup toggle: %v", err)
+			}
+		},
 		OnSelectProvider: func(name string) {
 			if _, err := store.Update(func(c *config.Config) {
 				c.ActiveProvider = name
 			}); err != nil {
 				log.Printf("save activeProvider: %v", err)
+			}
+		},
+		OnSelectPreset: func(name string) {
+			if _, err := store.Update(func(c *config.Config) {
+				c.ActivePreset = name
+			}); err != nil {
+				log.Printf("save activePreset: %v", err)
 			}
 		},
 		OnToggleAutostart: func(enabled bool) {
@@ -135,6 +107,67 @@ func main() {
 		},
 	})
 	osBridge.Notifier = appTray.ShowBalloon
+	osBridge.OwnerHWND = appTray.HWND
+
+	var (
+		stateMu       sync.Mutex
+		boundHotkey   = initialCfg.Hotkey
+		lastAutostart = initialCfg.StartWithWindows
+	)
+
+	store.Subscribe(func(next config.Config) {
+		stateMu.Lock()
+		hotkeyChanged := next.Hotkey != "" && next.Hotkey != boundHotkey
+		autostartChanged := next.StartWithWindows != lastAutostart
+		stateMu.Unlock()
+
+		if hotkeyChanged {
+			if err := hotkeys.UpdateHotkey(next.Hotkey); err != nil {
+				log.Printf("rebind hotkey %q failed: %v", next.Hotkey, err)
+				_ = appTray.ShowBalloon("Grammar Manager", "Could not bind hotkey "+next.Hotkey+": "+err.Error())
+			} else {
+				stateMu.Lock()
+				boundHotkey = next.Hotkey
+				stateMu.Unlock()
+			}
+		}
+		if autostartChanged {
+			if err := win32.SetAutostart(next.StartWithWindows); err != nil {
+				log.Printf("set autostart=%v failed: %v", next.StartWithWindows, err)
+				_ = appTray.ShowBalloon("Grammar Manager", "Could not update Start with Windows: "+err.Error())
+			} else {
+				stateMu.Lock()
+				lastAutostart = next.StartWithWindows
+				stateMu.Unlock()
+			}
+		}
+		_ = appTray.UpdateTooltip(next)
+	})
+
+	startErr := hotkeys.Start(initialCfg.Hotkey, func() {
+		if err := runner.HandleTrigger(context.Background(), store.Get()); err != nil {
+			log.Printf("pipeline trigger error: %v", err)
+		}
+	})
+	if startErr != nil {
+		log.Printf("register initial hotkey %q failed: %v", initialCfg.Hotkey, startErr)
+		stateMu.Lock()
+		boundHotkey = ""
+		stateMu.Unlock()
+		go func(hk string, errMsg string) {
+			for i := 0; i < 60; i++ {
+				if appTray.HWND() != 0 {
+					_ = appTray.ShowBalloon("Grammar Manager", "Could not bind hotkey "+hk+" ("+errMsg+"). Open Settings to choose another.")
+					return
+				}
+				time.Sleep(50 * time.Millisecond)
+			}
+		}(initialCfg.Hotkey, startErr.Error())
+	}
+	defer func() {
+		_ = hotkeys.Stop()
+		_ = settingsServer.Close()
+	}()
 
 	if err := appTray.Run(); err != nil {
 		log.Fatalf("tray exited with error: %v", err)

@@ -5,15 +5,19 @@ package tray
 import (
 	"fmt"
 	"runtime"
+	"strings"
 	"sync"
 	"syscall"
 	"unicode/utf16"
 	"unsafe"
+
+	"github.com/Mostakim2005/grammar-manager/internal/config"
 )
 
 const (
 	wmNull        uint32 = 0x0000
 	wmDestroy     uint32 = 0x0002
+	wmClose       uint32 = 0x0010
 	wmLButtonUp   uint32 = 0x0202
 	wmRButtonUp   uint32 = 0x0205
 	wmTrayIcon    uint32 = 0x0400 + 20
@@ -49,7 +53,10 @@ const (
 	cmdToggleAutostart uintptr = 1003
 	cmdOpenSettings    uintptr = 1004
 	cmdQuit            uintptr = 1005
+	cmdTogglePopup     uintptr = 1006
 	cmdProviderBase    uintptr = 2000
+	cmdPresetBase      uintptr = 3000
+	cmdPresetMax       uintptr = 4000
 )
 
 var (
@@ -71,8 +78,9 @@ var (
 	procAppendMenuW         = user32.NewProc("AppendMenuW")
 	procTrackPopupMenu      = user32.NewProc("TrackPopupMenu")
 	procDestroyMenu         = user32.NewProc("DestroyMenu")
-	procGetCursorPos        = user32.NewProc("GetCursorPos")
-	procSetForegroundWindow = user32.NewProc("SetForegroundWindow")
+	procGetCursorPos           = user32.NewProc("GetCursorPos")
+	procSetForegroundWindow    = user32.NewProc("SetForegroundWindow")
+	procRegisterWindowMessageW = user32.NewProc("RegisterWindowMessageW")
 
 	procGetModuleHandleW = kernel32.NewProc("GetModuleHandleW")
 	procShellNotifyIconW = shell32.NewProc("Shell_NotifyIconW")
@@ -134,10 +142,12 @@ type notifyIconDataW struct {
 
 // Tray owns the pure-Go zero-CGO Windows system tray icon and context menu.
 type Tray struct {
-	mu      sync.Mutex
-	hwnd    uintptr
-	actions Actions
-	running bool
+	mu               sync.Mutex
+	hwnd             uintptr
+	hIcon            uintptr
+	wmTaskbarCreated uint32
+	actions          Actions
+	running          bool
 }
 
 var (
@@ -194,31 +204,35 @@ func (t *Tray) Run() error {
 		return fmt.Errorf("CreateWindowExW failed: %w", err)
 	}
 
+	tbName, _ := syscall.UTF16PtrFromString("TaskbarCreated")
+	tbMsg, _, _ := procRegisterWindowMessageW.Call(uintptr(unsafe.Pointer(tbName)))
+
 	t.mu.Lock()
 	t.hwnd = hwnd
+	t.hIcon = hIcon
+	t.wmTaskbarCreated = uint32(tbMsg)
 	t.running = true
 	t.mu.Unlock()
 
 	defer func() {
-		t.removeIcon(hwnd)
-		procDestroyWindow.Call(hwnd)
 		t.mu.Lock()
+		h := t.hwnd
 		t.hwnd = 0
+		t.hIcon = 0
 		t.running = false
 		t.mu.Unlock()
+		if h != 0 {
+			t.removeIcon(h)
+			procDestroyWindow.Call(h)
+		}
 	}()
 
-	nid := notifyIconDataW{
-		cbSize:           uint32(unsafe.Sizeof(notifyIconDataW{})),
-		hWnd:             hwnd,
-		uID:              trayUID,
-		uFlags:           nifMessage | nifIcon | nifTip,
-		uCallbackMessage: wmTrayIcon,
-		hIcon:            hIcon,
+	tip := "Grammar Manager"
+	if t.actions.GetConfig != nil {
+		tip = tooltipForConfig(t.actions.GetConfig())
 	}
-	copyUTF16(nid.szTip[:], "Grammar Manager")
-	if ok, _, err := procShellNotifyIconW.Call(uintptr(nimAdd), uintptr(unsafe.Pointer(&nid))); ok == 0 {
-		return fmt.Errorf("Shell_NotifyIconW(NIM_ADD): %w", err)
+	if err := addTrayIcon(hwnd, hIcon, tip); err != nil {
+		return err
 	}
 
 	var m msg
@@ -231,6 +245,68 @@ func (t *Tray) Run() error {
 		procDispatchMessageW.Call(uintptr(unsafe.Pointer(&m)))
 	}
 	return nil
+}
+
+func tooltipForConfig(cfg config.Config) string {
+	if !cfg.Enabled {
+		return "Grammar Manager (Paused)"
+	}
+	return "Grammar Manager — " + cfg.ActivePresetOrFirst().Name
+}
+
+func addTrayIcon(hwnd, hIcon uintptr, tip string) error {
+	nid := notifyIconDataW{
+		cbSize:           uint32(unsafe.Sizeof(notifyIconDataW{})),
+		hWnd:             hwnd,
+		uID:              trayUID,
+		uFlags:           nifMessage | nifIcon | nifTip,
+		uCallbackMessage: wmTrayIcon,
+		hIcon:            hIcon,
+	}
+	copyUTF16(nid.szTip[:], tip)
+	if ok, _, err := procShellNotifyIconW.Call(uintptr(nimAdd), uintptr(unsafe.Pointer(&nid))); ok == 0 {
+		return fmt.Errorf("Shell_NotifyIconW(NIM_ADD): %w", err)
+	}
+	return nil
+}
+
+// HWND returns the hidden tray window handle (0 if not running).
+func (t *Tray) HWND() uintptr {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	return t.hwnd
+}
+
+// UpdateTooltip refreshes the tray icon hover tooltip to match current config state.
+func (t *Tray) UpdateTooltip(cfg config.Config) error {
+	t.mu.Lock()
+	hwnd := t.hwnd
+	t.mu.Unlock()
+	if hwnd == 0 {
+		return nil
+	}
+	nid := notifyIconDataW{
+		cbSize: uint32(unsafe.Sizeof(notifyIconDataW{})),
+		hWnd:   hwnd,
+		uID:    trayUID,
+		uFlags: nifTip,
+	}
+	copyUTF16(nid.szTip[:], tooltipForConfig(cfg))
+	if ok, _, err := procShellNotifyIconW.Call(uintptr(nimModify), uintptr(unsafe.Pointer(&nid))); ok == 0 {
+		return fmt.Errorf("Shell_NotifyIconW(NIM_MODIFY): %w", err)
+	}
+	return nil
+}
+
+func (t *Tray) readdIcon(hwnd uintptr) {
+	t.mu.Lock()
+	hIcon := t.hIcon
+	t.mu.Unlock()
+	tip := "Grammar Manager"
+	if t.actions.GetConfig != nil {
+		tip = tooltipForConfig(t.actions.GetConfig())
+	}
+	_ = addTrayIcon(hwnd, hIcon, tip)
 }
 
 // ShowBalloon displays a Windows notification balloon attached to the tray icon.
@@ -262,7 +338,7 @@ func (t *Tray) Quit() {
 	hwnd := t.hwnd
 	t.mu.Unlock()
 	if hwnd != 0 {
-		procPostMessageW.Call(hwnd, uintptr(wmDestroy), 0, 0)
+		procPostMessageW.Call(hwnd, uintptr(wmClose), 0, 0)
 	}
 }
 
@@ -276,22 +352,45 @@ func (t *Tray) removeIcon(hwnd uintptr) {
 }
 
 func trayWndProc(hwnd uintptr, message uint32, wParam, lParam uintptr) uintptr {
+	activeMu.Lock()
+	t := activeTray
+	activeMu.Unlock()
+
 	switch message {
 	case wmTrayIcon:
 		ev := uint32(lParam & 0xFFFF)
 		if ev == wmRButtonUp || ev == wmLButtonUp {
-			activeMu.Lock()
-			t := activeTray
-			activeMu.Unlock()
 			if t != nil {
 				t.showContextMenu(hwnd)
 			}
 		}
 		return 0
+	case wmClose:
+		if t != nil {
+			t.removeIcon(hwnd)
+		}
+		procDestroyWindow.Call(hwnd)
+		return 0
 	case wmDestroy:
+		if t != nil {
+			t.mu.Lock()
+			if t.hwnd == hwnd {
+				t.hwnd = 0
+			}
+			t.mu.Unlock()
+		}
 		procPostQuitMessage.Call(0)
 		return 0
 	default:
+		if t != nil {
+			t.mu.Lock()
+			tbMsg := t.wmTaskbarCreated
+			t.mu.Unlock()
+			if tbMsg != 0 && message == tbMsg {
+				t.readdIcon(hwnd)
+				return 0
+			}
+		}
 		r, _, _ := procDefWindowProcW.Call(hwnd, uintptr(message), wParam, lParam)
 		return r
 	}
@@ -322,14 +421,43 @@ func (t *Tray) showContextMenu(hwnd uintptr) {
 	}
 	appendMenuItem(menu, directFlags, cmdToggleDirect, "Direct Replace (auto-paste)")
 
+	popupFlags := mfString
+	if cfg.ShowPresetPopup {
+		popupFlags |= mfChecked
+	}
+	appendMenuItem(menu, popupFlags, cmdTogglePopup, "Show Preset Popup on Hotkey")
+
+	presetMenu, _, _ := procCreatePopupMenu.Call()
+	if presetMenu != 0 {
+		activePreset := strings.TrimSpace(cfg.ActivePreset)
+		limit := len(cfg.Presets)
+		if maxItems := int(cmdPresetMax - cmdPresetBase); limit > maxItems {
+			limit = maxItems
+		}
+		for i := 0; i < limit; i++ {
+			p := cfg.Presets[i]
+			flags := mfString
+			if strings.EqualFold(strings.TrimSpace(p.Name), activePreset) {
+				flags |= mfChecked
+			}
+			appendMenuItem(presetMenu, flags, cmdPresetBase+uintptr(i), strings.ReplaceAll(p.Name, "&", "&&"))
+		}
+		appendMenuItem(menu, mfPopup, presetMenu, "Active Preset")
+	}
+
 	providerMenu, _, _ := procCreatePopupMenu.Call()
 	if providerMenu != 0 {
-		for i, p := range cfg.Providers {
+		limit := len(cfg.Providers)
+		if maxItems := int(cmdPresetBase - cmdProviderBase); limit > maxItems {
+			limit = maxItems
+		}
+		for i := 0; i < limit; i++ {
+			p := cfg.Providers[i]
 			flags := mfString
 			if p.Name == cfg.ActiveProvider {
 				flags |= mfChecked
 			}
-			appendMenuItem(providerMenu, flags, cmdProviderBase+uintptr(i), p.Name)
+			appendMenuItem(providerMenu, flags, cmdProviderBase+uintptr(i), strings.ReplaceAll(p.Name, "&", "&&"))
 		}
 		appendMenuItem(menu, mfPopup, providerMenu, "Active Provider")
 	}
@@ -362,15 +490,23 @@ func (t *Tray) showContextMenu(hwnd uintptr) {
 	switch {
 	case cmd == cmdToggleEnabled:
 		if t.actions.OnToggleEnabled != nil {
-			t.actions.OnToggleEnabled(!cfg.Enabled)
+			next := !cfg.Enabled
+			go t.actions.OnToggleEnabled(next)
 		}
 	case cmd == cmdToggleDirect:
 		if t.actions.OnToggleDirectReplace != nil {
-			t.actions.OnToggleDirectReplace(!cfg.DirectReplace)
+			next := !cfg.DirectReplace
+			go t.actions.OnToggleDirectReplace(next)
+		}
+	case cmd == cmdTogglePopup:
+		if t.actions.OnTogglePresetPopup != nil {
+			next := !cfg.ShowPresetPopup
+			go t.actions.OnTogglePresetPopup(next)
 		}
 	case cmd == cmdToggleAutostart:
 		if t.actions.OnToggleAutostart != nil {
-			t.actions.OnToggleAutostart(!cfg.StartWithWindows)
+			next := !cfg.StartWithWindows
+			go t.actions.OnToggleAutostart(next)
 		}
 	case cmd == cmdOpenSettings:
 		if t.actions.OnOpenSettings != nil {
@@ -380,11 +516,19 @@ func (t *Tray) showContextMenu(hwnd uintptr) {
 		if t.actions.OnQuit != nil {
 			t.actions.OnQuit()
 		}
-		procPostQuitMessage.Call(0)
-	case cmd >= cmdProviderBase:
+		t.removeIcon(hwnd)
+		procDestroyWindow.Call(hwnd)
+	case cmd >= cmdProviderBase && cmd < cmdPresetBase:
 		idx := int(cmd - cmdProviderBase)
 		if idx >= 0 && idx < len(cfg.Providers) && t.actions.OnSelectProvider != nil {
-			t.actions.OnSelectProvider(cfg.Providers[idx].Name)
+			name := cfg.Providers[idx].Name
+			go t.actions.OnSelectProvider(name)
+		}
+	case cmd >= cmdPresetBase && cmd < cmdPresetMax:
+		idx := int(cmd - cmdPresetBase)
+		if idx >= 0 && idx < len(cfg.Presets) && t.actions.OnSelectPreset != nil {
+			name := cfg.Presets[idx].Name
+			go t.actions.OnSelectPreset(name)
 		}
 	}
 }

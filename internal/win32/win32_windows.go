@@ -13,6 +13,8 @@ var (
 type WindowsBridge struct {
 	// Notifier optionally routes toast messages through the active system tray icon.
 	Notifier func(title, message string) error
+	// OwnerHWND optionally returns the hidden tray HWND for OpenClipboard ownership.
+	OwnerHWND func() uintptr
 }
 
 // NewWindowsBridge constructs a ready-to-use WindowsBridge.

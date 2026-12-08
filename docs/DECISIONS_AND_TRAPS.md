@@ -36,25 +36,29 @@ Records locked architectural decisions, rejected options, licensing hygiene rule
 ## 2. Engineering Traps
 
 ### Modifier Key Release Timing
-* **Rule:** Poll `GetAsyncKeyState` until modifier keys release (~150ms safety timeout) before dispatching `SendInput` for `Ctrl+C` or `Ctrl+V` so held hotkey modifiers don't cause misfires.
+* **Rule:** Poll `GetAsyncKeyState` until modifier keys release (~500ms safety timeout) and return `ErrModifiersHeld` if still held before `SendInput` (`Ctrl+C` or `Ctrl+V`) so held hotkey modifiers never misfire.
 * **Code Anchors:** `internal/win32/input_windows.go :: WindowsBridge.WaitModifiersReleased`
 
-### Clipboard Snapshot, Sequence Polling & Restore
-* **Rule:** Snapshot `CF_UNICODETEXT` before `Ctrl+C`, capture `GetClipboardSequenceNumber()` and poll every ~15ms (up to ~350ms) until it increments (Electron/browsers populate asynchronously), then wait ~120ms after `Ctrl+V` before restoring original clipboard text.
-* **Code Anchors:** `internal/pipeline/pipeline.go :: Runner.HandleTrigger`, `internal/win32/clipboard_windows.go :: WindowsBridge.CopySelection`
+### Clipboard Thread Affinity, Owner HWND & Non-Text Preservation
+* **Rule:** Pin the OS thread with `runtime.LockOSThread()` across `OpenClipboard(ownerHWND)`..`CloseClipboard`, snapshot `CF_UNICODETEXT` before `Ctrl+C`, poll `GetClipboardSequenceNumber()` up to ~500ms, never call `EmptyClipboard()` on restore when `hadText == false` or `CopySelection` reported `changed == false` (so non-text clipboards like images/files stay intact), and wait ~120ms after `Ctrl+V` before restoring prior text.
+* **Code Anchors:** `internal/pipeline/pipeline.go :: Runner.HandleTrigger`, `internal/win32/clipboard_windows.go :: WindowsBridge.CopySelection`, `internal/win32/clipboard_windows.go :: WindowsBridge.SnapshotClipboardText`, `internal/win32/clipboard_windows.go :: WindowsBridge.RestoreClipboardText`
 
-### Overlapping Hotkey Serialization
-* **Rule:** Guard the entire capture-LLM-paste cycle with a `sync.Mutex` and ignore triggers within a ~400ms debounce window.
+### Foreground HWND Verification & Popup Refocus
+* **Rule:** Capture `ForegroundWindow()` before copying or showing `SelectPresetPopup`; after the popup closes (`TrackPopupMenuEx` takes focus) or LLM inference finishes, call `FocusWindow` (when popup was shown) and verify `ForegroundWindow() == origHWND` before sending `Ctrl+V` — falling back to Clipboard-Only + toast on focus drift.
+* **Code Anchors:** `internal/pipeline/pipeline.go :: Runner.HandleTrigger`, `internal/win32/input_windows.go :: WindowsBridge.ForegroundWindow`, `internal/win32/input_windows.go :: WindowsBridge.FocusWindow`, `internal/win32/popup_windows.go :: WindowsBridge.SelectPresetPopup`
+
+### Overlapping Hotkey Drop (`TryLock`)
+* **Rule:** Guard the capture-LLM-paste cycle with `r.mu.TryLock()` (plus post-completion `lastRun` debounce) so overlapping hotkey presses during slow LLM calls are dropped immediately instead of queuing behind a blocking lock.
 * **Code Anchors:** `internal/pipeline/pipeline.go :: Runner.HandleTrigger`
 
-### Hotkey Thread Bound (`LockOSThread`)
-* **Rule:** `RegisterHotKey`, `UnregisterHotKey`, and `GetMessageW` must run on one `runtime.LockOSThread` goroutine; cross-thread rebinds must post `wmUpdateHotkey` via `PostThreadMessageW`.
+### Hotkey Thread Bound (`LockOSThread`), Queue Init & Rollback
+* **Rule:** `RegisterHotKey`, `UnregisterHotKey`, and `GetMessageW` must run on one `runtime.LockOSThread` goroutine; call `PeekMessageW(..., PM_NOREMOVE)` before signaling readiness, keep the loop alive if startup registration fails, serialize cross-thread rebinds with `updateMu` + `PostThreadMessageW` selecting on `done`, and roll back to the previous hotkey if a live rebind fails.
 * **Code Anchors:** `internal/win32/hotkey_windows.go :: HotkeyManager.loop`, `internal/win32/hotkey_windows.go :: HotkeyManager.UpdateHotkey`
 
 ### Never Cast Raw `uintptr` to `unsafe.Pointer`
 * **Rule:** Allocate a Go slice and copy across the Win32 boundary with `RtlMoveMemory` bounded by `GlobalSize`; `uintptr` -> `unsafe.Pointer` triggers `go vet` errors and GC hazards.
 * **Code Anchors:** `internal/win32/clipboard_windows.go :: readUnicodeTextLocked`, `internal/win32/clipboard_windows.go :: WindowsBridge.WriteClipboardText`
 
-### Loopback Settings Server CSRF Guard
-* **Rule:** Reject any request whose `Host` is not `127.0.0.1`/`localhost`/`::1`, and reject non-`GET` requests whose `Origin` does not match the loopback host.
-* **Code Anchors:** `internal/server/server.go :: requireLoopback`, `internal/server/server.go :: isLoopbackHost`
+### Loopback Settings Auth Token, API Key Redaction & Strict CSP
+* **Rule:** Reject any request whose `Host` is not `127.0.0.1`/`localhost`/`::1`, reject cross-site writes via `Sec-Fetch-Site` and `Origin`, require per-session `X-GM-Token` (`#token=...` fragment bootstrapped into `sessionStorage`) on `/api/config` and `/api/test-provider`, redact stored `apiKey`s via `RedactedAPIKeySentinel`, and enforce `style-src 'self'` CSP (zero inline `style="..."` in `ui/src/`).
+* **Code Anchors:** `internal/server/server.go :: requireLoopback`, `internal/server/server.go :: SettingsServer.authorizeAPI`, `internal/server/server.go :: SettingsServer.Token`, `internal/server/server.go :: redactConfig`

@@ -27,3 +27,27 @@ func TestConfigRoundTripAndBlocklist(t *testing.T) {
 		t.Fatalf("did not expect notepad.exe to be blocklisted")
 	}
 }
+
+func TestConfigNormalizeRestoresEmptyPresetsAndPort(t *testing.T) {
+	cfg := DefaultConfig()
+	cfg.Presets = nil
+	cfg.ActivePreset = "MissingPreset"
+	cfg.SettingsPort = 80
+
+	norm := cfg.Normalize()
+	if len(norm.Presets) != len(DefaultPresets()) {
+		t.Fatalf("expected DefaultPresets restored, got %d", len(norm.Presets))
+	}
+	if norm.ActivePreset != norm.Presets[0].Name {
+		t.Fatalf("expected ActivePreset %q, got %q", norm.Presets[0].Name, norm.ActivePreset)
+	}
+	if norm.SettingsPort != 38471 {
+		t.Fatalf("expected SettingsPort 38471, got %d", norm.SettingsPort)
+	}
+
+	cfg.SettingsPort = 70000
+	norm2 := cfg.Normalize()
+	if norm2.SettingsPort != 38471 {
+		t.Fatalf("expected out-of-range SettingsPort reset to 38471, got %d", norm2.SettingsPort)
+	}
+}
