@@ -1,48 +1,41 @@
-# Grammar Manager — Product Specification
+# Product Intent & Feature Map (`PRODUCT.md`)
+Permanent source of truth for `Grammar Manager`, a lightweight (~10–15 MB idle RAM) Windows grammar and rewrite utility driven by a global hotkey, system tray, and on-demand `localhost` settings UI. *(Implementation code anchors live in `docs/ARCHITECTURE.md`.)*
 
-## Vision & UX Feel
-Grammar Manager is a razor-thin, invisible-until-needed Windows utility (~10-15 MB idle RAM). Highlight text anywhere, press a global hotkey, and get clean grammar-corrected text in place—while keeping full control over provider profiles, auto-paste behavior, and per-app safety right from the system tray or an on-demand `localhost` settings page.
-
----
-
-## Active Features (v1)
-
-### [FEATURE: System-Wide-Grammar-Fix] | Aliases: grammar fix, hotkey rewrite, direct replace, clipboard restore
-> **1-Line Summary:** Highlight text in any Windows app, trigger a global hotkey, replace it in place with LLM-corrected text, and restore the original clipboard.
-* **Links:** `[FLOW: Hotkey-Clipboard-Pipeline]`, `[TRAP: Modifier-Key-Release-Timing]`, `[TRAP: Clipboard-Rich-Format-Preservation]`, `[TRAP: Clipboard-Polling-Over-Fixed-Sleep]`, `[TRAP: Overlapping-Hotkey-Serialization]`
-* **Verified By:** `go test ./internal/pipeline/...` *(Phase 1 mock `OSBridge` tests)*
-
-### [FEATURE: Tray-Quick-Controls] | Aliases: system tray, tray toggles, quick settings, localhost UI
-> **1-Line Summary:** Pure-Go Windows system tray icon with instant toggles (enable/disable hotkeys, switch active provider profile, toggle Direct Replace vs. Clipboard-Only) plus a button to open the embedded TypeScript settings UI on `localhost`.
-* **Links:** `[SUBSYSTEM: Tray-And-Localhost-UI]`
-* **Verified By:** `go test ./internal/server/...` *(Phase 2-3 HTTP API & tray state tests)*
-
-### [FEATURE: Multi-Provider-Profiles] | Aliases: openai compatible, gemini, groq, openrouter, deepseek, ollama, fallback
-> **1-Line Summary:** Single OpenAI-compatible HTTP client supporting multiple named provider profiles (cloud or local Ollama) with ordered automatic fallback on error or timeout.
-* **Links:** `[SUBSYSTEM: LLM-Provider-Router]`, `[DECISION: Single-OpenAI-Compatible-Client]`
-* **Verified By:** `internal/llm/router_test.go :: TestRouterFallback`
-
-### [FEATURE: App-Blocklist-Per-App-Mode] | Aliases: app blocklist, foreground window, terminal safety, clipboard only fallback
-> **1-Line Summary:** Inspects the active foreground executable (e.g., `WindowsTerminal.exe`, `Code.exe`) and automatically falls back to Clipboard-Only + toast notification instead of simulating `Ctrl+V`.
-* **Links:** `[FLOW: Hotkey-Clipboard-Pipeline]`, `[SUBSYSTEM: Win32-Input-And-Window]`
-* **Verified By:** `internal/config/config_test.go :: TestConfigRoundTripAndBlocklist`
+## 1. Core Vision & User Experience Intent
+* **What This App Does:** Highlight text in any Windows app, press a global hotkey, and get clean grammar-corrected or rewritten text replaced in place (or copied safely on blocklisted apps) using configurable OpenAI-compatible LLM profiles, while restoring the user's original clipboard.
+* **How It Must Feel to Use:** Razor-thin, invisible until triggered, crisp Light/Dark localhost settings when needed, zero console windows, and fast reliable clipboard handling.
 
 ---
 
-## Wishlist (Deferred Beyond v1)
+## 2. Active Features (v1)
 
-### [WISHLIST: Voice-Dictation-Cleanup-Preset] | Aliases: voice dictation, speech to text cleanup
-> **1-Line Summary:** Dedicated preset/hotkey tuned to fix speech-to-text phonetic slips, repeated words, and missing punctuation without altering meaning.
-* **Links:** `[FEATURE: System-Wide-Grammar-Fix]`
+### System-Wide Grammar Fix
+* **User Intention:** Highlight text anywhere on Windows, trigger a global hotkey, replace it in place with LLM-corrected text (aborting auto-paste safely if window focus drifts during inference), and restore the original clipboard cleanly without wiping non-text clipboards.
+* **Verified By:** `internal/pipeline/pipeline_test.go :: TestHandleTriggerDirectReplaceAndRestore`, `internal/pipeline/pipeline_test.go :: TestHandleTriggerLLMErrorRestoresClipboard`, `internal/pipeline/pipeline_test.go :: TestHandleTriggerDropsOverlappingTrigger`, `internal/pipeline/pipeline_test.go :: TestHandleTriggerFocusDriftFallsBackToClipboard`, `internal/pipeline/pipeline_test.go :: TestHandleTriggerNoSelectionPreservesNonTextClipboard`, `internal/pipeline/pipeline_test.go :: TestHandleTriggerPasteErrorKeepsClipboardAndToasts`
 
-### [WISHLIST: Multiple-Tone-Presets] | Aliases: tone presets, formal, casual, concise
-> **1-Line Summary:** Additional rewrite modes (Formal, Concise, Casual) triggerable via separate hotkeys or tray selection.
-* **Links:** `[FEATURE: Tray-Quick-Controls]`
+### Tray Quick Controls & Localhost Settings UI
+* **User Intention:** Pure-Go Windows system tray icon with instant toggles (enable/disable hotkeys, switch provider profile, switch active preset, toggle cursor-adjacent popup, toggle Direct Replace vs. Clipboard-Only, toggle Start with Windows) plus a token-authenticated button (`X-GM-Token` + API key redaction) to open the embedded TypeScript settings UI on `127.0.0.1`.
+* **Verified By:** `internal/server/server_test.go :: TestSettingsServerConfigAndHealth`, `internal/server/server_test.go :: TestSettingsServerRejectsNonLoopbackHost`, `internal/server/server_test.go :: TestSettingsServerRejectsMissingToken`, `internal/server/server_test.go :: TestSettingsServerRejectsCrossSiteFetchHeader`, `internal/server/server_test.go :: TestSettingsServerRedactsAndPreservesAPIKeys`, `internal/server/server_test.go :: TestSettingsServerValidatesConfigPayload`, `internal/config/store_test.go :: TestStoreConcurrentReplaceAndUpdate`
 
-### [WISHLIST: Local-History-And-Undo] | Aliases: rewrite history, undo log, sqlite history
-> **1-Line Summary:** Local log of original -> corrected pairs searchable in the localhost UI with one-click copy.
-* **Links:** `[SUBSYSTEM: Tray-And-Localhost-UI]`
+### Multi-Provider Profiles & Fallback Router
+* **User Intention:** Single OpenAI-compatible HTTP client supporting multiple named provider profiles (Gemini, Groq, OpenRouter, DeepSeek, local Ollama, CLIProxy) with `http`/`https` URL validation, cross-host redirect protection, and ordered automatic fallback on error or timeout.
+* **Verified By:** `internal/llm/router_test.go :: TestRouterFallback`, `internal/llm/router_test.go :: TestRouterTestConnection`, `internal/llm/router_test.go :: TestRouterRejectsInvalidScheme`, `internal/llm/router_test.go :: TestRouterStaleActiveProviderFallsBack`, `internal/llm/router_test.go :: TestRouterBlocksCrossHostRedirect`
 
-### [WISHLIST: Wails-Floating-Overlay] | Aliases: wails v3, floating bar, diff view
-> **1-Line Summary:** Optional cursor-adjacent floating overlay with side-by-side diff view layered on top of the Go core if needed later.
-* **Links:** `[DECISION: Pure-Go-Tray-Plus-Localhost-UI]`
+### Per-App Blocklist & Safe Clipboard-Only Fallback
+* **User Intention:** Inspect the active foreground executable (e.g., `WindowsTerminal.exe`, `Code.exe`) and automatically fall back to Clipboard-Only + toast notification instead of simulating `Ctrl+V`.
+* **Verified By:** `internal/config/config_test.go :: TestConfigRoundTripAndBlocklist`, `internal/config/config_test.go :: TestConfigNormalizeRestoresEmptyPresetsAndPort`, `internal/pipeline/pipeline_test.go :: TestHandleTriggerBlocklistFallsBackToClipboardOnly`
+
+### Start with Windows
+* **User Intention:** Optional HKCU `Run` registration so the daemon launches at login, toggled from the tray or settings UI and reflected back into live config on startup (`internal/win32/autostart_windows.go :: SetAutostart`).
+
+### Rewrite Presets, Tray Submenu & Cursor Selection Popup
+* **User Intention:** Nine built-in rewrite modes (`Proofread`, `Rewrite`, `Friendly`, `Professional`, `Concise`, `Summarize`, `Key Points`, `Table`, `Custom`) manageable in the Settings UI, switchable from the Tray `Active Preset` submenu, and optionally selectable per-trigger via a native zero-CGO cursor/caret-anchored Win32 popup (`ShowPresetPopup` / `SelectPresetPopup`).
+* **Verified By:** `internal/config/presets_test.go :: TestDefaultPresetsAreComplete`, `internal/pipeline/pipeline_test.go :: TestHandleTriggerUsesActivePreset`, `internal/pipeline/pipeline_test.go :: TestHandleTriggerSelectionPopupUsesChosenPreset`, `internal/pipeline/pipeline_test.go :: TestHandleTriggerSelectionPopupCancelRestoresClipboard`
+
+---
+
+## 3. Wishlist (Deferred Beyond v1)
+* **Voice Dictation Cleanup Preset:** Dedicated preset/hotkey tuned for speech-to-text phonetic slips, repeated words, and punctuation.
+* **Per-Preset Hotkey Binding:** Bind a distinct global hotkey to each rewrite preset without opening the tray.
+* **Local History & Undo:** Local log of original -> corrected pairs searchable in the localhost UI.
+* **Wails Floating Overlay:** Optional cursor-adjacent floating overlay with side-by-side diff view layered over the Go core.
